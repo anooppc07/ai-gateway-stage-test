@@ -1,0 +1,120 @@
+# Intake stage of the model pipeline (model-pipeline.yml): an onboarding request (issue form model-onboarding-chat.yml,
+# label intake) is checked by scripts/intake.py. Complete: the model's folder is written on branch
+# intake/<issue>-<model> and a pull request opens (or follows the request when it is edited), reviewed and merged as any
+# change. Not complete: one comment on the request says what to fix, and an open pull request is closed.
+# Called by model-pipeline; by hand to re-check a request.
+name: model-intake
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        description: "Request issue number"
+        type: string
+        required: true
+    outputs:
+      complete:
+        value: ${{ jobs.intake.outputs.complete }}
+      model:
+        value: ${{ jobs.intake.outputs.model }}
+      pr:
+        value: ${{ jobs.intake.outputs.pr }}
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: model-intake-${{ inputs.issue }}
+  cancel-in-progress: true   # the latest edit of the request wins
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  intake:
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+      model: ${{ steps.check.outputs.model }}
+      pr: ${{ steps.pr.outputs.pr }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE_NUMBER: ${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Load the request
+        run: |
+          gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
+          [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
+          jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request (label intake)"; exit 1; }
+          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
+          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
+      - name: Check the request
+        id: check
+        run: |
+          python scripts/intake.py check > result.json
+          model=$(jq -r .model result.json); complete=$(jq -r .complete result.json)
+          { echo "model=$model"; echo "complete=$complete"; } >> "$GITHUB_OUTPUT"
+          { echo "model=$model"; echo "complete=$complete"; echo "account=$(jq -r .account result.json)"; } >> "$GITHUB_ENV"
+          for l in onboarding:needs-info onboarding:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
+      - name: Open or update the pull request
+        id: pr
+        if: env.complete == 'true'
+        run: |
+          branch="intake/$ISSUE_NUMBER-$model"
+          folder="gateway/foundry-accounts/$account/models/$model"
+          python scripts/intake.py render "$RUNNER_TEMP/model"
+          python scripts/intake.py summary > pr.md
+          git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
+          if git fetch -q origin "$branch" 2>/dev/null; then git checkout -q -B "$branch" FETCH_HEAD; else git checkout -q -b "$branch"; fi
+          rm -rf "$folder"; mkdir -p "$folder"; cp -r "$RUNNER_TEMP/model"/. "$folder"/
+          git add -A "$folder"
+          if git diff --cached --quiet; then echo "The request changed nothing in the model's files."; else
+            git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+          fi
+          git push -q -u origin "$branch"
+          pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
+          if [ -z "$pr" ]; then
+            url=$(gh pr create --base main --head "$branch" --title "Onboard model $model (#$ISSUE_NUMBER)" --body-file pr.md) || {
+              echo "::error::Couldn't open the pull request. Settings > Actions > General > Workflow permissions: allow GitHub Actions to create pull requests, then re-run."
+              exit 1; }
+          else
+            n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
+            gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
+          fi
+          echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
+          gh label create onboarding:in-review --force --color 1d76db --description "Pull request open. Next: it is reviewed and merged" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label onboarding:in-review
+          {
+            echo "<!-- model-intake -->"
+            echo "### Onboarding request: in review"
+            echo
+            echo "The request for \`$model\` passed the check. Pull request: $url"
+            echo
+            echo "**Next:** it is reviewed there and, once merged, the model is deployed. The pull request was opened by the pipeline, so its checks start when a maintainer approves them (**Approve and run**). To change the request, edit this issue; the pull request follows."
+          } > comment.md
+          echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Needs information
+        if: env.complete != 'true'
+        run: |
+          for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"intake/$ISSUE_NUMBER-\")) | .number"); do
+            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is fixed."
+          done
+          gh label create onboarding:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label onboarding:needs-info
+          { echo "<!-- model-intake -->"; echo "### Onboarding request: needs information"; echo; echo "**Next:** edit this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
+      - name: Post the result (one comment, kept up to date)
+        if: always()
+        run: |
+          [ -f comment.md ] || exit 0
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- model-intake -->"))][0].id // empty' | head -1)
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md >/dev/null; else gh issue comment "$ISSUE_NUMBER" --body-file comment.md; fi
