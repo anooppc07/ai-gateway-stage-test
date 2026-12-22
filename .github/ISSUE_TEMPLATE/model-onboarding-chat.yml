@@ -1,0 +1,73 @@
+# Onboarding request for a chat model from the Microsoft Foundry catalog. The labels are the ones scripts/intake.py
+# reads ("### <label>" in the request): keep them as they are. The model pipeline (.github/workflows/model-pipeline.yml)
+# checks the request, writes the model's folder on a branch and opens a pull request; it is reviewed and merged as any
+# change, and model-platform-deployment deploys it. See docs/model-onboarding.md.
+name: Onboard a chat model (Foundry catalog)
+description: Ask for a chat model from the Microsoft Foundry catalog to be deployed and served through the AI gateway.
+title: "Onboard model: <model name>"
+labels: [intake]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **A chat model from the Microsoft Foundry catalog** (OpenAI format), deployed in the platform's hosting
+        account and served only through the AI gateway.
+
+        Fill in every field. The platform checks the request and opens a pull request with the model's files; it is
+        reviewed like any change, and nothing reaches Azure until it is merged.
+
+        **After raising it:** answers are changed by editing the request's text (the form isn't shown again).
+  - type: input
+    id: model_name
+    attributes:
+      label: Model name
+      description: The provider's model name, as deployed (for example gpt-5.4-mini). It becomes the model's name on the gateway.
+      placeholder: gpt-5.4-mini
+    validations:
+      required: true
+  - type: input
+    id: model_version
+    attributes:
+      label: Model version
+      description: The exact version to pin (for example 2026-03-17). "latest" or another alias is refused.
+      placeholder: "2026-03-17"
+    validations:
+      required: true
+  - type: input
+    id: projects
+    attributes:
+      label: Requesting project(s)
+      description: The project(s) that need this model, as registered on the platform (comma-separated).
+      placeholder: models-demo, credit-assist
+    validations:
+      required: true
+  - type: input
+    id: capacity
+    attributes:
+      label: Capacity requested (thousand tokens per minute)
+      description: The deployment's capacity (100 = 100,000 tokens per minute). The projects' shares must fit in it.
+      placeholder: "50"
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: Model owner
+      description: GitHub user who owns the model (accountable for it).
+      placeholder: "@jane-doe"
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Business use case
+      description: What the model will be used for, and by whom. Its first paragraph becomes the model's summary in the catalog.
+    validations:
+      required: true
+  - type: textarea
+    id: intended_use
+    attributes:
+      label: Intended use and limitations
+      description: What it should and shouldn't be used for. Published with the model's documentation.
+    validations:
+      required: true

@@ -1,0 +1,97 @@
+# Model pipeline: the parent of the model onboarding stages. One run per event of a request; each stage is its own
+# reusable workflow, so later stages plug in as jobs here without changing the ones before.
+#
+#   stage        workflow                      when
+#   intake       model-intake.yml              a request (issue form model-onboarding-chat.yml, label intake) is opened,
+#                                              edited or reopened: checked, its model folder written on intake/<n>-<model>,
+#                                              pull request opened (or updated)
+#   deployment   model-stage-deployment.yml    that pull request is merged: follows the model-platform-deployment run
+#                                              the merge started and reports on the request
+#
+# The pull request is reviewed and merged like any change (branch protection applies). Nothing else in the repository
+# starts this pipeline: other issues and pull requests are ignored, and changes made without a request deploy as before.
+# By hand: run any stage for a request (workflow_dispatch). See docs/model-onboarding.md.
+name: model-pipeline
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Request issue number"
+        required: true
+      stages:
+        description: "Stages to run, comma-separated (intake, deployment)"
+        required: true
+        default: intake
+      commit:
+        description: "deployment: the merged commit on main"
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: model-pipeline-${{ github.event.issue.number || github.event.pull_request.head.ref || inputs.issue }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  start:
+    # Only onboarding requests and their pull requests.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'intake') &&
+       github.event.issue.state == 'open' && github.event.issue.pull_request == null) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
+       startsWith(github.event.pull_request.head.ref, 'intake/'))
+    runs-on: ubuntu-latest
+    outputs:
+      stages: ${{ steps.s.outputs.stages }}
+      issue: ${{ steps.s.outputs.issue }}
+      commit: ${{ steps.s.outputs.commit }}
+    steps:
+      - id: s
+        env:
+          EVENT: ${{ github.event_name }}
+          ISSUE: ${{ github.event.issue.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          IN_ISSUE: ${{ inputs.issue }}
+          IN_STAGES: ${{ inputs.stages }}
+          IN_COMMIT: ${{ inputs.commit }}
+        run: |
+          case "$EVENT" in
+            issues)       stages=intake; issue=$ISSUE; commit="" ;;
+            pull_request) stages=deployment; issue=$(sed -E 's#^intake/([0-9]+)-.*#\1#' <<<"$HEAD_REF"); commit=$MERGE_SHA ;;
+            *)            stages=$(tr -d ' ' <<<"$IN_STAGES"); issue=$IN_ISSUE; commit=$IN_COMMIT ;;
+          esac
+          [[ "$issue" =~ ^[0-9]+$ ]] || { echo "::error::No request number ($issue)."; exit 1; }
+          if [[ ",$stages," == *",deployment,"* && -z "$commit" ]]; then echo "::error::The deployment stage needs the merged commit."; exit 1; fi
+          { echo "stages=,$stages,"; echo "issue=$issue"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+          echo "Request #$issue: stages $stages" >> "$GITHUB_STEP_SUMMARY"
+
+  intake:
+    needs: start
+    if: contains(needs.start.outputs.stages, ',intake,')
+    uses: ./.github/workflows/model-intake.yml
+    with:
+      issue: ${{ needs.start.outputs.issue }}
+
+  deployment:
+    needs: start
+    if: contains(needs.start.outputs.stages, ',deployment,')
+    uses: ./.github/workflows/model-stage-deployment.yml
+    with:
+      commit: ${{ needs.start.outputs.commit }}
+      request: ${{ needs.start.outputs.issue }}

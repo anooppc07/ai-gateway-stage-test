@@ -1,0 +1,90 @@
+# Deployment stage of the model pipeline (model-pipeline.yml), after an onboarding pull request is merged. It deploys
+# nothing itself: the merge starts model-platform-deployment as any change to gateway/foundry-accounts does; this stage
+# follows that run for the merged commit and posts the result on the request (label onboarding:deployed or
+# onboarding:deployment-failed). Called by model-pipeline; by hand to report a merged commit again.
+name: model-stage-deployment
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: "The merged commit on main"
+        type: string
+        required: true
+      request:
+        description: "Request issue to report on"
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The merged commit on main"
+        required: true
+      request:
+        description: "Request issue to report on"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: read          # follow the deployment run
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      run_url: ${{ steps.follow.outputs.run_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: Follow the deployment of the merged commit
+        id: follow
+        run: |
+          find_run() {   # model-platform-deployment on main for the merged commit (not a pull request's plan)
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/model-platform-deployment.yml/runs?branch=main&head_sha=$COMMIT&per_page=10" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty'
+          }
+          run=""
+          for i in $(seq 1 18); do run=$(find_run); [ -n "$run" ] && break; sleep 10; done
+          [ -n "$run" ] || { echo "::error::No model-platform-deployment run for $COMMIT after 3 minutes."; exit 1; }
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+          echo "run_url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployment run: $url"
+          while :; do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"')
+            case "$s" in completed*) break;; esac
+            sleep 30
+          done
+          conclusion=${s#completed }
+          echo "Deployment of \`${COMMIT:0:7}\`: [$conclusion]($url)" >> "$GITHUB_STEP_SUMMARY"
+          [ "$conclusion" = success ] || { echo "::error::Deployment $conclusion: $url"; exit 1; }
+
+  report:
+    needs: follow
+    if: always() && inputs.request != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REQUEST: ${{ inputs.request }}
+      RESULT: ${{ needs.follow.result }}
+      RUN_URL: ${{ needs.follow.outputs.run_url }}
+    steps:
+      - name: Post the result on the request
+        run: |
+          gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --remove-label onboarding:in-review 2>/dev/null || true
+          if [ "$RESULT" = success ]; then
+            gh label create onboarding:deployed -R "$GITHUB_REPOSITORY" --force --color 0e8a16 --description "Deployed and on the gateway" >/dev/null
+            gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --add-label onboarding:deployed
+            msg="**Deployed.** The model is deployed and registered on the AI gateway; projects can now request it in their project.yaml. [Deployment run]($RUN_URL)"
+          else
+            gh label create onboarding:deployment-failed -R "$GITHUB_REPOSITORY" --force --color d93f0b --description "The deployment failed: the platform team looks into it" >/dev/null
+            gh issue edit "$REQUEST" -R "$GITHUB_REPOSITORY" --add-label onboarding:deployment-failed
+            msg="**Deployment failed** ($RESULT). ${RUN_URL:+[Deployment run]($RUN_URL) · }[Pipeline run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The platform team looks into it."
+          fi
+          gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
