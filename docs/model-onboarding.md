@@ -21,8 +21,8 @@ ServiceNow (request, approvals) ──► issue, label intake ──► intake s
 | intake | `model-intake.yml` | checks the request (`scripts/intake.py`); complete: writes `gateway/foundry-accounts/<account>/models/<model>/` (model.yaml, docs.md, tests.yaml) on branch `intake/<n>-<model>` and opens the pull request (label `onboarding:in-review`). Not complete: refused, one comment says why (label `intake:refused`, issue closed) |
 | deployment | `model-stage-deployment.yml` | after the merge: follows the `model-platform-deployment` run of the merged commit and posts the result on the request (`onboarding:deployed` or `onboarding:deployment-failed`). It deploys nothing itself |
 
-`model-pipeline.yml` is the parent: it decides which stages an event runs and calls them. Later stages (evaluation,
-approvals) are added there as jobs, without changing these.
+`model-pipeline.yml` is the parent: it decides which stages an event runs and calls them. Later stages (such as
+evaluation) are added there as jobs, without changing these.
 
 ServiceNow reads the issue's labels to follow the request; nothing here calls ServiceNow.
 
