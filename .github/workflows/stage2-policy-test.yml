@@ -3,8 +3,6 @@
 name: stage2-policy-test
 
 on:
-  pull_request:
-    paths: ["gateway/policy-fragments/model-*.xml", "scripts/stage2_policy_test.py", ".github/workflows/stage2-policy-test.yml"]
   workflow_dispatch:
 
 permissions:

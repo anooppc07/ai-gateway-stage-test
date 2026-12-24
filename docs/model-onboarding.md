@@ -68,6 +68,8 @@ Foundry identity as for chat. It can't be an agent's model or an evaluation judg
 - Content safety: all the text in `input` is checked for the harm categories. Prompt Shields doesn't apply.
 - `input` is text (a string or a list of strings). Token IDs can't be checked and get `400 TEXT_INPUT_REQUIRED`; some
   libraries send them by default, so turn that off there.
+- One call takes at most 10,000 characters, all texts together, because that is what one Content Safety call checks. More
+  gets `400 TEXT_TOO_LONG`: set a smaller batch size.
 - A chat call to an embedding model, or an embedding call to a chat model, gets `400 OPERATION_NOT_SUPPORTED`.
 
 Vectors of different models can't be mixed: moving to another embedding model means building the index again.

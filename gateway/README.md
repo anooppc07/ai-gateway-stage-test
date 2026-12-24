@@ -212,7 +212,7 @@ the agent and project pipelines only write thin policies that include them by na
 |---|---|
 | Change | `gateway/policy-fragments/<id>.xml` (file name = fragment ID) |
 | Workflow | `gateway-policy-deployment.yml` (unit `_policies.yml`) |
-| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id`, `ks-gateway-all` (global kill switch) and `pii-language-endpoint` (Azure AI Language for `agent-pii`, or `none`), the Content Safety backend `content-safety`, the Application Insights logger) |
+| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id`, `ks-gateway-all` (global kill switch), `content-safety-endpoint` (embedding calls in `model-content-safety`) and `pii-language-endpoint` (Azure AI Language for `agent-pii`, or `none`), the Content Safety backend `content-safety`, the Application Insights logger) |
 | State file | `ai-gateway-policies-<env>.tfstate` |
 | Stages | dev on merge; uat and prd on release tags, after approval, when `PLATFORM_ENVIRONMENTS` lists them |
 
