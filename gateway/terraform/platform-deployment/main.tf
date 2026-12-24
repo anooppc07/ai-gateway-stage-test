@@ -14,8 +14,8 @@ check "model_definitions" {
     error_message = "A model's format must be one of its hosting account's formats (account.yaml)."
   }
   assert {
-    condition     = alltrue([for n, m in local.models : contains(["openai"], m.api) && contains(["active", "deprecated"], m.status)])
-    error_message = "api must be 'openai'; status must be 'active' or 'deprecated'."
+    condition     = alltrue([for n, m in local.models : contains(["openai", "embeddings"], m.api) && contains(["active", "deprecated"], m.status)])
+    error_message = "api must be 'openai' (chat) or 'embeddings'; status must be 'active' or 'deprecated'."
   }
 }
 

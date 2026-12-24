@@ -6,7 +6,7 @@
 
 ServiceNow writes each answer as "### <label>" followed by its value ("_No response_" when empty); a heading this stage
 doesn't use is ignored. errors are for the requester (corrected in ServiceNow); setup_error is for the platform team. The model is a
-Foundry catalog chat model (OpenAI format), deployed in the environment's hosting account: the account in
+Foundry catalog chat or embedding model (OpenAI format), deployed in the environment's hosting account: the account in
 gateway/foundry-accounts/ with environment dev (INTAKE_ENVIRONMENT) that hosts the OpenAI format. The pull request this
 request opens is reviewed as any change; merged, model-platform-deployment deploys it.
 """
@@ -40,11 +40,11 @@ OPTIONAL = {
     "Onboarding path": "path",
     "Region": "region",
     "Data classification": "classification",
-    # Only to refuse the model types this stage doesn't onboard.
+    # Chat or Embedding. Empty: chat.
     "Model type": "model_type",
-    "Embedding dimensions (embedding models only)": "dimensions",
 }
-CHAT_TYPES = {"", "chat", "general-purpose"}
+# Model type -> the model's gateway API (api in model.yaml).
+APIS = {"": "openai", "chat": "openai", "general-purpose": "openai", "embedding": "embeddings"}
 SERVICENOW_RE = re.compile(r"^RITM[0-9]{7,}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
 DISPLAY_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,38}[a-z0-9])?$")
@@ -111,9 +111,13 @@ def check(fields):
     ritm = fields.get("servicenow", "")
     if ritm and not SERVICENOW_RE.match(ritm):
         errors.append(f"**ServiceNow request** `{ritm}`: a request number such as RITM0010006. Requests start in ServiceNow.")
-    if fields.get("dimensions") or fields.get("model_type", "").lower() not in CHAT_TYPES:
-        errors.append("**Model type**: only chat models can be onboarded so far; embedding and other model types are not available yet.")
+    api = APIS.get(fields.get("model_type", "").strip().lower())
     name = fields.get("model_name", "").strip().lower()
+    if not api:
+        errors.append(f"**Model type** `{fields['model_type']}`: Chat or Embedding. Other model types can't be onboarded yet.")
+    elif name and ("embedding" in name) != (api == "embeddings"):
+        # Every embedding model in the OpenAI format has "embedding" in its name. A wrong type would only fail when called.
+        errors.append(f"**Model type** doesn't fit `{name}`: choose {'Embedding' if 'embedding' in name else 'Chat'}.")
     version = fields.get("model_version", "").strip()
     if name and not NAME_RE.match(name):
         errors.append(f"**Model name** `{name}`: lowercase letters, digits, dots and hyphens (at most 63 characters).")
@@ -138,7 +142,7 @@ def check(fields):
     if bad:
         errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
     account, err = hosting_account()
-    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name,
+    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name, "api": api,
             "account": account, "fields": fields}
 
 
@@ -151,7 +155,7 @@ def render(fields, out):
     os.makedirs(out, exist_ok=True)
     model = {
         "name": name,
-        "api": "openai",
+        "api": r["api"],
         "status": "active",
         "owner": owner,
         "model": {"format": "OpenAI", "name": catalog, "version": fields["model_version"].strip()},
@@ -167,9 +171,11 @@ def render(fields, out):
         "docs_file": "docs.md",
         "tests_file": "tests.yaml",
     }
+    embedding = r["api"] == "embeddings"
+    use = f"call it on their model API (/deployments/{name}/embeddings)" if embedding else f'agents use "<connection>/{name}"'
     with open(os.path.join(out, "model.yaml"), "w", encoding="utf-8") as fh:
         fh.write(f"# Platform model, from onboarding request {fields['servicenow']} (#{issue}). The folder name is the gateway model name: projects\n"
-                 f"# list it in project.yaml and agents use \"<connection>/{name}\". Merged to main, it is deployed in this\n"
+                 f"# list it in project.yaml and {use}. Merged to main, it is deployed in this\n"
                  "# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).\n")
         fh.write(yaml.safe_dump(model, sort_keys=False))
     projects = ", ".join(projects_of(fields))
@@ -178,9 +184,11 @@ def render(fields, out):
                  f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n\n"
                  f"## About this model\n\n"
                  f"- Model: {catalog}, version {fields['model_version'].strip()} (Foundry catalog, OpenAI format)\n"
-                 f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: {fields['servicenow']} (#{issue})\n")
+                 + (f"- Use: from a project's own code, `POST /deployments/{name}/embeddings` on its model API, with text as input\n" if embedding else "")
+                 + f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: {fields['servicenow']} (#{issue})\n")
     with open(os.path.join(out, "tests.yaml"), "w", encoding="utf-8") as fh:
-        fh.write("# Smoke tests run through the gateway by an agent in a project that is allowed to use this model.\n"
+        fh.write("# An embedding model can't be an agent's model: no agent smoke test.\n[]\n" if embedding else
+                 "# Smoke tests run through the gateway by an agent in a project that is allowed to use this model.\n"
                  "- input: \"Reply with the single word OK.\"\n  must_contain_any: [\"OK\"]\n")
 
 
@@ -199,6 +207,7 @@ gateway (model-platform-deployment).
 |---|---|
 | Display name | `{r['model']}` (the name projects and agents use, and the deployment's name) |
 | Model | `{r['catalog_model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
+| Model type | {'Embedding' if r['api'] == 'embeddings' else 'Chat'} |
 | Hosting account | `{r['account']}` |
 | Deployment | GlobalStandard, {cap * 1000:,} tokens per minute, version pinned (no automatic upgrade) |
 | Content safety | Microsoft.DefaultV2 |

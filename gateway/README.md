@@ -366,5 +366,6 @@ project and agent policies.
 - **Evaluations use a connected model as the AI judge** (`judge_model: <connection>/<model>`), so the agent account
   needs no model deployments. Features that need a model in the agent's own account (file search embeddings,
   memory, Foundry IQ) are outside this reference; check them before using them.
-- The model API exposes the chat completions operation (`api: openai`). Other model APIs (for example `anthropic`,
+- The model API exposes the chat completions operation (`api: openai`) and, for a project with an embedding model, the
+  embeddings operation (`api: embeddings`; [Embedding models](../docs/model-onboarding.md#embedding-models)). Other model APIs (for example `anthropic`,
   Messages) need their own operation and route in the model API.

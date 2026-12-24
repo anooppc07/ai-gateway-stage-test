@@ -67,7 +67,7 @@ locals {
     "",
     "| Model | Status | Region | Content safety | Capacity (TPM) | Use in an agent |",
     "|---|---|---|---|---|---|",
-    ], [for n, r in local.registry : "| **${n}**: ${r.summary} | ${r.status} | ${r.region} | ${r.guardrail} | ${r.capacity_tpm} | `<connection>/${n}` |"],
+    ], [for n, r in local.registry : "| **${n}**: ${r.summary} | ${r.status} | ${r.region} | ${r.guardrail} | ${r.capacity_tpm} | ${r.api == "embeddings" ? "no: call `/deployments/${n}/embeddings` on the project's model API" : "`<connection>/${n}`"} |"],
     flatten([for n in sort(keys(local.models)) : ["", "## ${n}", "", local.model_cards[n]]])
   ))
   # TEST REPO ONLY: the sandbox APIM already has an API model-catalog, managed by the ai-gateway fork.
