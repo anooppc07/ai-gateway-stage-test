@@ -70,6 +70,12 @@ def smoke_models(env):
     reg = {json.loads(v)["name"]: json.loads(v) for n, v in values.items() if n.startswith("model-meta-")}
     if not reg:
         sys.exit("The gateway registry is empty: no model-meta-* named values.")
+    # TEST REPO ONLY: the sandbox gateway also has the fork's models (connected and retired ones, which this test doesn't
+    # know). Only the models of this repository are tested.
+    reg = {n: m for n, m in reg.items()
+           if os.path.isdir(os.path.join(ROOT, "gateway", "foundry-accounts", m.get("account") or "-", "models", n))}
+    if not reg:
+        summary("This repository has no models on the sandbox gateway yet.")
     failed = []
     rows = ["| Model | Hosting account | Deployment | Backend | Kill switch |", "|---|---|---|---|---|"]
     for name, m in sorted(reg.items()):
