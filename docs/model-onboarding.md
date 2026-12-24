@@ -34,7 +34,8 @@ ServiceNow reads the issue's labels to follow the request; nothing here calls Se
 
 | Heading | In the model's files |
 |---|---|
-| Model name | folder name, `name`, `model.name`, `deployment.name` |
+| Model name | `model.name`: the model in the Foundry catalog |
+| Display name (optional) | folder name, `name`, `deployment.name`: the name projects and agents use. Empty: the model name |
 | Model version | `model.version`, pinned (`deployment.version_upgrade: NoAutoUpgrade`): a new version is a new request |
 | Capacity (thousand tokens per minute) | `deployment.capacity` (GlobalStandard) |
 | Model owner | `owner` |
@@ -46,18 +47,20 @@ The hosting account is the account in `gateway/foundry-accounts/` with `environm
 Content safety is `Microsoft.DefaultV2`; the smoke test is the standard one ("Reply with the single word OK.").
 
 Headings: `Model name`, `Model version`, `Requesting project(s)`, `Capacity requested (thousand tokens per minute)`,
-`Model owner`, `Business use case`, `Intended use and limitations`, `ServiceNow request`. All are required.
+`Model owner`, `Business use case`, `Intended use and limitations`, `ServiceNow request`. All are required. `Display name`
+is optional: lowercase letters, digits, dots and hyphens, at most 40 characters. With another display name, a model that is
+already on the platform can be onboarded a second time; both share the subscription's quota for that model.
 
 The intake asks for a correction when it finds: no ServiceNow request number, a heading given twice, a model type other
 than chat (such as embedding), an empty field, a model name the gateway can't use, a version alias such as `latest`, a
-model already on the platform, a capacity that isn't a whole number, and an owner that isn't a GitHub user name.
+name already on the platform, a capacity that isn't a whole number, and an owner that isn't a GitHub user name.
 
 The number shows where the request comes from; the pipeline doesn't look it up in ServiceNow. The reviewer can.
 
 ## Changing a request
 
 What was approved (model, version, projects, capacity and the texts) is changed in ServiceNow and approved again there.
-ServiceNow then updates the same issue, and the same pull request follows; a new model name gets a new pull request.
+ServiceNow then updates the same issue, and the same pull request follows; a new display name (or model name, without one) gets a new pull request.
 Edits count only when ServiceNow's own GitHub account makes them, so that account must not be a person's. A text someone
 else edited starts nothing and is not used. Until the variable is set, no edit is accepted. Once the pull request is
 merged, a change is a new request.
