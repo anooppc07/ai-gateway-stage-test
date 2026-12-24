@@ -102,7 +102,7 @@ resource "azurerm_api_management_named_value" "kill_switch" {
 
 resource "azurerm_api_management_product" "models" {
   product_id            = local.env.gateway.models_product
-  display_name          = "Platform models"
+  display_name          = "Platform models (stage test)" # TEST REPO ONLY
   description           = local.product_description # at most 1,000 characters (APIM); the catalog is the API below
   api_management_name   = data.azurerm_api_management.this.name
   resource_group_name   = data.azurerm_api_management.this.resource_group_name
@@ -136,7 +136,7 @@ resource "azurerm_api_management_api" "catalog" {
   name                  = local.catalog_api
   display_name          = "Model catalog"
   description           = local.catalog
-  path                  = "catalog/models"
+  path                  = "catalog/models-stagetest" # TEST REPO ONLY: an API path is unique in an APIM
   protocols             = ["https"]
   revision              = "1"
   subscription_required = true
