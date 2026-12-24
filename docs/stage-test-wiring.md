@@ -7,7 +7,7 @@ another repo (anooppc07/ai-gateway) already uses, it differs in **five places, f
 |---|---|
 | `aif-tst-models-3471ad/account.yaml`: environment `dev` -> `unused-in-stage-test` | That is the platform team's test account. Nothing is deployed to it from here. |
 | `aif-sbx-models-8xz29/account.yaml` added (environment `dev`) | The sandbox hosting account this repo deploys to. |
-| `platform-deployment`: catalog API `model-catalog-stagetest`, its path `catalog/models-stagetest`, product title `Platform models (stage test)` | The sandbox APIM already has the fork's catalog and product; an API name and path are unique in an APIM, and these are fixed in the Terraform. |
+| `platform-deployment`: catalog API `model-catalog-stagetest`, its path `catalog/models-stagetest`, its title `Model catalog (stage test)`, product title `Platform models (stage test)` | The sandbox APIM already has the fork's catalog and product; an API name and path are unique in an APIM, the sandbox APIM answers 502 to a second API with the same title, and these are fixed in the Terraform. |
 | `plan.tftest.hcl`: environment `unused-in-stage-test` | The test checks the models in the platform team's account folder, which isn't `dev` here. |
 | `model_smoke.py` tests only this repository's models | The sandbox gateway also has the fork's connected and retired models, which this version of the test reports as failed. |
 
