@@ -70,7 +70,7 @@ locals {
     ], [for n, r in local.registry : "| **${n}**: ${r.summary} | ${r.status} | ${r.region} | ${r.guardrail} | ${r.capacity_tpm} | `<connection>/${n}` |"],
     flatten([for n in sort(keys(local.models)) : ["", "## ${n}", "", local.model_cards[n]]])
   ))
-  catalog_api = "model-catalog"
+  catalog_api = "model-catalog-stagetest"   # TEST REPO ONLY: the sandbox APIM already has an API model-catalog (managed by another repo)
   product_description = join("\n", [
     "Models served by the AI gateway, for agents of onboarded projects. Each project reaches them through its own model API (`models/<project>`).",
     "",
