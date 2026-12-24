@@ -1,4 +1,4 @@
-# Platform model, from onboarding request #9. The folder name is the gateway model name: projects
+# Platform model, from onboarding request RITM0000000 (#9). The folder name is the gateway model name: projects
 # list it in project.yaml and agents use "<connection>/gpt-4.1-nano". Merged to main, it is deployed in this
 # folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).
 name: gpt-4.1-nano
