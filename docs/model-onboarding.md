@@ -18,7 +18,7 @@ ServiceNow (request, approvals) ──► issue, label intake ──► intake s
 
 | Stage | Workflow | What it does |
 |---|---|---|
-| intake | `model-intake.yml` | checks the request (`scripts/intake.py`); complete: writes `gateway/foundry-accounts/<account>/models/<model>/` (model.yaml, docs.md, tests.yaml) on branch `intake/<n>-<model>` and opens the pull request (label `onboarding:in-review`). Not complete: refused, one comment says why (label `intake:refused`, issue closed) |
+| intake | `model-intake.yml` | checks the request (`scripts/intake.py`); complete: writes `gateway/foundry-accounts/<account>/models/<model>/` (model.yaml, docs.md, tests.yaml) on branch `intake/<n>-<model>` and opens the pull request (label `onboarding:in-review`). Not complete: one comment says what to fix (label `onboarding:needs-info`) |
 | deployment | `model-stage-deployment.yml` | after the merge: follows the `model-platform-deployment` run of the merged commit and posts the result on the request (`onboarding:deployed` or `onboarding:deployment-failed`). It deploys nothing itself |
 
 `model-pipeline.yml` is the parent: it decides which stages an event runs and calls them. Later stages (such as
@@ -48,16 +48,27 @@ Content safety is `Microsoft.DefaultV2`; the smoke test is the standard one ("Re
 Headings: `Model name`, `Model version`, `Requesting project(s)`, `Capacity requested (thousand tokens per minute)`,
 `Model owner`, `Business use case`, `Intended use and limitations`, `ServiceNow request`. All are required.
 
-The intake refuses: a request without a ServiceNow request number, an issue edited in GitHub after ServiceNow created
-it, a heading given twice, a model type other than chat (such as embedding), an empty field, a model name the gateway
-can't use, a version alias such as `latest`, a model already on the platform, a capacity that isn't a whole number, and
-an owner that isn't a GitHub user name. A correction is a new ServiceNow request, so that what is deployed is what was
-approved.
+The intake asks for a correction when it finds: no ServiceNow request number, a heading given twice, a model type other
+than chat (such as embedding), an empty field, a model name the gateway can't use, a version alias such as `latest`, a
+model already on the platform, a capacity that isn't a whole number, and an owner that isn't a GitHub user name.
 
 The number shows where the request comes from; the pipeline doesn't look it up in ServiceNow. The reviewer can.
 
+## Changing a request
+
+What was approved (model, version, projects, capacity and the texts) is changed in ServiceNow and approved again there.
+ServiceNow then updates the same issue, and the same pull request follows; a new model name gets a new pull request.
+Edits count only when ServiceNow's own GitHub account makes them, so that account must not be a person's. A text someone
+else edited starts nothing and is not used. Until the variable is set, no edit is accepted. Once the pull request is
+merged, a change is a new request.
+
+Technical corrections that don't change what was approved are made on the pull request's branch. A later update from
+ServiceNow writes the model's folder again, so repeat them then.
+
 ## Repository settings
 
+- Settings > Secrets and variables > Actions > Variables: `SERVICENOW_LOGIN`, the GitHub user name of ServiceNow's
+  account (with write access to this repository).
 - Settings > Actions > General > Workflow permissions: **Allow GitHub Actions to create and approve pull requests**
   (the intake opens the pull request).
 - The pull request is opened by the pipeline (GitHub Actions), so its checks start when a maintainer approves them

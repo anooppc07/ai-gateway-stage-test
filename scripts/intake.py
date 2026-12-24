@@ -5,7 +5,7 @@
   intake.py summary          prints the pull request description for the reviewers
 
 ServiceNow writes each answer as "### <label>" followed by its value ("_No response_" when empty); a heading this stage
-doesn't use is ignored. errors are for the requester (a new ServiceNow request); setup_error is for the platform team. The model is a
+doesn't use is ignored. errors are for the requester (corrected in ServiceNow); setup_error is for the platform team. The model is a
 Foundry catalog chat model (OpenAI format), deployed in the environment's hosting account: the account in
 gateway/foundry-accounts/ with environment dev (INTAKE_ENVIRONMENT) that hosts the OpenAI format. The pull request this
 request opens is reviewed as any change; merged, model-platform-deployment deploys it.
@@ -109,7 +109,7 @@ def check(fields):
     if ritm and not SERVICENOW_RE.match(ritm):
         errors.append(f"**ServiceNow request** `{ritm}`: a request number such as RITM0010006. Requests start in ServiceNow.")
     if fields.get("dimensions") or fields.get("model_type", "").lower() not in CHAT_TYPES:
-        errors.append("**Model type**: only chat models can be onboarded for now, not embedding or other model types.")
+        errors.append("**Model type**: only chat models can be onboarded so far; embedding and other model types are not available yet.")
     name = fields.get("model_name", "").strip().lower()
     version = fields.get("model_version", "").strip()
     if name and not NAME_RE.match(name):
@@ -197,7 +197,8 @@ gateway (model-platform-deployment).
 
 **Check before approving:** the subscription has this much quota for the model in the account's region, and the plan
 on this pull request shows only this model being added. The business approval is in ServiceNow; this is the technical
-review. The files were written from the approved request: to change what was asked for, raise a new ServiceNow request.
+review. The files were written from the approved request: what was asked for (model, version, capacity, projects) is
+changed in ServiceNow, and this pull request follows once that is approved again.
 
 Closes #{issue}
 """

@@ -4,7 +4,8 @@
 #   stage        workflow                      when
 #   intake       model-intake.yml              ServiceNow creates a request (issue, label intake) once its approvals are
 #                                              done: checked, its model folder written on intake/<n>-<model>, pull request
-#                                              opened. Later edits of the issue start nothing
+#                                              opened. ServiceNow updates it after a change is approved
+#                                              again: the pull request follows. Edits by anyone else start nothing
 #   deployment   model-stage-deployment.yml    that pull request is merged: follows the model-platform-deployment run
 #                                              the merge started and reports on the request
 #
@@ -15,7 +16,7 @@ name: model-pipeline
 
 on:
   issues:
-    types: [opened]
+    types: [opened, edited]
   pull_request:
     types: [closed]
     branches: [main]
@@ -52,7 +53,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'intake') &&
-       github.event.issue.state == 'open' && github.event.issue.pull_request == null) ||
+       github.event.issue.state == 'open' && github.event.issue.pull_request == null &&
+       (github.event.action == 'opened' || github.event.sender.login == vars.SERVICENOW_LOGIN)) ||
       (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
        startsWith(github.event.pull_request.head.ref, 'intake/'))
     runs-on: ubuntu-latest
