@@ -1,0 +1,20 @@
+# Platform model, from onboarding request #10. The folder name is the gateway model name: projects
+# list it in project.yaml and agents use "<connection>/gpt-4.1-nano". Merged to main, it is deployed in this
+# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).
+name: gpt-4.1-nano
+api: openai
+status: active
+owner: anooppc07
+model:
+  format: OpenAI
+  name: gpt-4.1-nano
+  version: '2025-04-14'
+deployment:
+  name: gpt-4.1-nano
+  sku: GlobalStandard
+  capacity: 10
+  version_upgrade: NoAutoUpgrade
+  existing: false
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml
