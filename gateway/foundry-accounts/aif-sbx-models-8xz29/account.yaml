@@ -1,0 +1,8 @@
+# TEST REPO ONLY. Model-hosting Foundry account of the sandbox, used here as the dev stage of the stage-test repo.
+# It is the same account the ai-gateway fork deploys its own models to; the models of this repo are separate
+# (state container tfstate-stagetest, APIM product platform-models-stagetest). The folder name is the Azure resource name.
+environment: dev
+subscription_id: 3471ad5a-d8a8-4a80-b30b-668798733c14
+resource_group: rg-ai-gateway-sandbox
+region: eastus2
+formats: [OpenAI]

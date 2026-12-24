@@ -100,9 +100,10 @@ resource "azurerm_api_management_named_value" "kill_switch" {
 
 ## Product: every project's model API is added to it (model-project-connection stack)
 
+# TEST REPO ONLY: its own title, beside the fork's product.
 resource "azurerm_api_management_product" "models" {
   product_id            = local.env.gateway.models_product
-  display_name          = "Platform models"
+  display_name          = "Platform models (stage test)"
   description           = local.product_description # at most 1,000 characters (APIM); the catalog is the API below
   api_management_name   = data.azurerm_api_management.this.name
   resource_group_name   = data.azurerm_api_management.this.resource_group_name
@@ -132,11 +133,12 @@ resource "azurerm_api_management_product_group" "guests" {
 ## Model catalog page in the Developer Portal: an API with no operations (nothing to call), whose description is the
 ## catalog. An API description has no length limit, so the catalog grows with the models.
 
+# TEST REPO ONLY: its own path, because an API path is unique in an APIM.
 resource "azurerm_api_management_api" "catalog" {
   name                  = local.catalog_api
   display_name          = "Model catalog"
   description           = local.catalog
-  path                  = "catalog/models"
+  path                  = "catalog/models-stagetest"
   protocols             = ["https"]
   revision              = "1"
   subscription_required = true

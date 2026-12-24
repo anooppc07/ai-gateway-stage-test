@@ -2,7 +2,7 @@
 # a backend, a registry entry and a kill switch per model. No Azure access. Fixture platform coordinates (in the
 # pipeline: the GitHub environment's variables); environment dev deploys the accounts with environment: dev.
 variables {
-  environment          = "dev"
+  environment          = "unused-in-stage-test" # TEST REPO ONLY: the account with the fixture models (upstream: dev)
   apim_subscription_id = "00000000-0000-0000-0000-000000000000"
   apim_resource_group  = "rg"
   apim_name            = "apim"
