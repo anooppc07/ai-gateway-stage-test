@@ -41,6 +41,10 @@
         <set-body>{"error":{"code":"TEXT_INPUT_REQUIRED","message":"Send input as text: a string or a list of strings. Token IDs can't be safety checked."}}</set-body>
       </return-response>
     </when>
+    <when condition="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-embeddings&quot;, false))">
+      <set-variable name="cs-prompt-shields" value="@(false)" />
+      <set-variable name="cs-check-answers" value="@(false)" />
+    </when>
   </choose>
   <set-body>@{
     var request = JObject.Parse((string)context.Variables["cs-original-body"]);
@@ -55,7 +59,7 @@
     check["messages"] = lastUser == null ? new JArray() : new JArray(lastUser.DeepClone());
     return check.ToString();
   }</set-body>
-  <llm-content-safety backend-id="content-safety" enforce-on-completions="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-check-answers&quot;, false) &amp;&amp; !context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-embeddings&quot;, false))" shield-prompt="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-prompt-shields&quot;, true) &amp;&amp; !context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-embeddings&quot;, false))">
+  <llm-content-safety backend-id="content-safety" enforce-on-completions="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-check-answers&quot;, false))" shield-prompt="@(context.Variables.GetValueOrDefault&lt;bool&gt;(&quot;cs-prompt-shields&quot;, true))">
     <categories output-type="EightSeverityLevels">
       <category name="Hate" threshold="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-hate&quot;, 4))" />
       <category name="Sexual" threshold="@(context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-sexual&quot;, 4))" />
