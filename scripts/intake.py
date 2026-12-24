@@ -33,8 +33,10 @@ LABELS = {
     "Intended use and limitations": "intended_use",
     "ServiceNow request": "servicenow",
 }
-# Shown to the reviewers when ServiceNow sends them; nothing in the model's files depends on them.
 OPTIONAL = {
+    # The name projects and agents use, and the deployment's name in Azure. Empty: the model name.
+    "Display name": "display_name",
+    # Shown to the reviewers when ServiceNow sends them; nothing in the model's files depends on them.
     "Onboarding path": "path",
     "Region": "region",
     "Data classification": "classification",
@@ -45,6 +47,7 @@ OPTIONAL = {
 CHAT_TYPES = {"", "chat", "general-purpose"}
 SERVICENOW_RE = re.compile(r"^RITM[0-9]{7,}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+DISPLAY_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,38}[a-z0-9])?$")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 OWNER_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
 MOVING_VERSIONS = {"latest", "default", "current", "newest"}
@@ -116,8 +119,15 @@ def check(fields):
         errors.append(f"**Model name** `{name}`: lowercase letters, digits, dots and hyphens (at most 63 characters).")
     if version and (version.lower() in MOVING_VERSIONS or " " in version):
         errors.append(f"**Model version** `{version}`: give the exact version to pin (for example 2025-08-07), not an alias.")
-    if name and glob.glob(os.path.join(ACCOUNTS, "*", "models", name)):
-        errors.append(f"Model `{name}` is already on the platform: ask for it in your project instead.")
+    display = fields.get("display_name", "").strip()
+    if display and not DISPLAY_RE.match(display):
+        errors.append(f"**Display name** `{display}`: lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit "
+                      "(at most 40 characters).")
+    gateway_name = display or name
+    # The gateway's object names have no dots (gpt-5.4 -> gpt-5-4), so gpt-5.4 and gpt-5-4 would be the same model there.
+    taken = [os.path.basename(d) for d in glob.glob(os.path.join(ACCOUNTS, "*", "models", "*"))]
+    if gateway_name and gateway_name.replace(".", "-") in [t.replace(".", "-") for t in taken]:
+        errors.append(f"`{gateway_name}` is already on the platform: ask for it in your project instead, or give this one another **Display name**.")
     cap = fields.get("capacity", "").replace(",", "").strip()
     if cap and not (cap.isdigit() and int(cap) > 0):
         errors.append(f"**Capacity requested** `{cap}`: a whole number of thousand tokens per minute (100 = 100,000 TPM).")
@@ -128,14 +138,15 @@ def check(fields):
     if bad:
         errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
     account, err = hosting_account()
-    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": name, "account": account, "fields": fields}
+    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name,
+            "account": account, "fields": fields}
 
 
 def render(fields, out):
     r = check(fields)
     if not r["complete"]:
         sys.exit("The request isn't complete: " + " ".join(r["errors"] + [r["setup_error"] or ""]))
-    name, issue = r["model"], os.environ.get("ISSUE_NUMBER", "")
+    name, catalog, issue = r["model"], r["catalog_model"], os.environ.get("ISSUE_NUMBER", "")
     owner = fields["owner"].strip().lstrip("@")
     os.makedirs(out, exist_ok=True)
     model = {
@@ -143,7 +154,7 @@ def render(fields, out):
         "api": "openai",
         "status": "active",
         "owner": owner,
-        "model": {"format": "OpenAI", "name": name, "version": fields["model_version"].strip()},
+        "model": {"format": "OpenAI", "name": catalog, "version": fields["model_version"].strip()},
         "deployment": {
             "name": name,
             "sku": "GlobalStandard",
@@ -166,7 +177,7 @@ def render(fields, out):
         fh.write(f"# {name}\n\n{' '.join(fields['use_case'].split())}\n\n"
                  f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n\n"
                  f"## About this model\n\n"
-                 f"- Model: {name}, version {fields['model_version'].strip()} (Foundry catalog, OpenAI format)\n"
+                 f"- Model: {catalog}, version {fields['model_version'].strip()} (Foundry catalog, OpenAI format)\n"
                  f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: {fields['servicenow']} (#{issue})\n")
     with open(os.path.join(out, "tests.yaml"), "w", encoding="utf-8") as fh:
         fh.write("# Smoke tests run through the gateway by an agent in a project that is allowed to use this model.\n"
@@ -186,7 +197,8 @@ gateway (model-platform-deployment).
 
 | | |
 |---|---|
-| Model | `{r['model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
+| Display name | `{r['model']}` (the name projects and agents use, and the deployment's name) |
+| Model | `{r['catalog_model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
 | Hosting account | `{r['account']}` |
 | Deployment | GlobalStandard, {cap * 1000:,} tokens per minute, version pinned (no automatic upgrade) |
 | Content safety | Microsoft.DefaultV2 |
@@ -197,7 +209,7 @@ gateway (model-platform-deployment).
 
 **Check before approving:** the subscription has this much quota for the model in the account's region, and the plan
 on this pull request shows only this model being added. The business approval is in ServiceNow; this is the technical
-review. The files were written from the approved request: what was asked for (model, version, capacity, projects) is
+review. The files were written from the approved request: what was asked for (names, version, capacity, projects) is
 changed in ServiceNow, and this pull request follows once that is approved again.
 
 Closes #{issue}
