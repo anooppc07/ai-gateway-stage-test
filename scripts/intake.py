@@ -1,10 +1,11 @@
-"""Model onboarding request (issue form .github/ISSUE_TEMPLATE/model-onboarding-chat.yml) -> a platform model folder.
+"""Model onboarding request (the issue ServiceNow creates once its approvals are done) -> a platform model folder.
 
-  intake.py check            prints JSON: complete, errors, model, account, fields (reads ISSUE_BODY)
+  intake.py check            prints JSON: complete, errors, setup_error, model, account, fields (reads ISSUE_BODY)
   intake.py render <dir>     writes model.yaml, docs.md and tests.yaml of the requested model in <dir>
   intake.py summary          prints the pull request description for the reviewers
 
-GitHub writes each form field as "### <label>" followed by its value ("_No response_" when empty). The model is a
+ServiceNow writes each answer as "### <label>" followed by its value ("_No response_" when empty); a heading this stage
+doesn't use is ignored. errors are for the requester (a new ServiceNow request); setup_error is for the platform team. The model is a
 Foundry catalog chat model (OpenAI format), deployed in the environment's hosting account: the account in
 gateway/foundry-accounts/ with environment dev (INTAKE_ENVIRONMENT) that hosts the OpenAI format. The pull request this
 request opens is reviewed as any change; merged, model-platform-deployment deploys it.
@@ -21,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
 ENVIRONMENT = os.environ.get("INTAKE_ENVIRONMENT", "dev")
 
-# The form's labels (identical in every onboarding form) -> field names.
+# The labels ServiceNow writes (the contract with it: change both together) -> field names. All are required.
 LABELS = {
     "Model name": "model_name",
     "Model version": "model_version",
@@ -30,7 +31,19 @@ LABELS = {
     "Model owner": "owner",
     "Business use case": "use_case",
     "Intended use and limitations": "intended_use",
+    "ServiceNow request": "servicenow",
 }
+# Shown to the reviewers when ServiceNow sends them; nothing in the model's files depends on them.
+OPTIONAL = {
+    "Onboarding path": "path",
+    "Region": "region",
+    "Data classification": "classification",
+    # Only to refuse the model types this stage doesn't onboard.
+    "Model type": "model_type",
+    "Embedding dimensions (embedding models only)": "dimensions",
+}
+CHAT_TYPES = {"", "chat", "general-purpose"}
+SERVICENOW_RE = re.compile(r"^RITM[0-9]{7,}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
 PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 OWNER_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
@@ -38,11 +51,17 @@ MOVING_VERSIONS = {"latest", "default", "current", "newest"}
 
 
 def parse(body):
+    """The answers by field name. A label given twice is listed in "repeated": an answer that contains a heading must not
+    replace what was approved."""
+    known, repeated = {**LABELS, **OPTIONAL}, []
     fields, current = {}, None
     for line in (body or "").splitlines():
         m = re.match(r"^###\s+(.*?)\s*$", line)
         if m:
-            current = LABELS.get(m.group(1))
+            current = known.get(m.group(1))
+            if current in fields:
+                repeated.append(m.group(1))
+                current = None
             if current:
                 fields[current] = ""
             continue
@@ -52,6 +71,7 @@ def parse(body):
     for k, v in fields.items():
         v = "\n".join(l for l in v.splitlines() if l.strip() != "_No response_").strip()
         out[k] = v
+    out["repeated"] = repeated
     return out
 
 
@@ -83,6 +103,13 @@ def check(fields):
     for label, key in LABELS.items():
         if not fields.get(key):
             errors.append(f"**{label}** is empty.")
+    for label in fields.get("repeated", []):
+        errors.append(f"**{label}** is given more than once: an answer may not contain a line starting with `### {label}`.")
+    ritm = fields.get("servicenow", "")
+    if ritm and not SERVICENOW_RE.match(ritm):
+        errors.append(f"**ServiceNow request** `{ritm}`: a request number such as RITM0010006. Requests start in ServiceNow.")
+    if fields.get("dimensions") or fields.get("model_type", "").lower() not in CHAT_TYPES:
+        errors.append("**Model type**: only chat models can be onboarded for now, not embedding or other model types.")
     name = fields.get("model_name", "").strip().lower()
     version = fields.get("model_version", "").strip()
     if name and not NAME_RE.match(name):
@@ -101,15 +128,13 @@ def check(fields):
     if bad:
         errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
     account, err = hosting_account()
-    if err:
-        errors.append(err)
-    return {"complete": not errors, "errors": errors, "model": name, "account": account, "fields": fields}
+    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": name, "account": account, "fields": fields}
 
 
 def render(fields, out):
     r = check(fields)
     if not r["complete"]:
-        sys.exit("The request isn't complete: " + " ".join(r["errors"]))
+        sys.exit("The request isn't complete: " + " ".join(r["errors"] + [r["setup_error"] or ""]))
     name, issue = r["model"], os.environ.get("ISSUE_NUMBER", "")
     owner = fields["owner"].strip().lstrip("@")
     os.makedirs(out, exist_ok=True)
@@ -132,7 +157,7 @@ def render(fields, out):
         "tests_file": "tests.yaml",
     }
     with open(os.path.join(out, "model.yaml"), "w", encoding="utf-8") as fh:
-        fh.write(f"# Platform model, from onboarding request #{issue}. The folder name is the gateway model name: projects\n"
+        fh.write(f"# Platform model, from onboarding request {fields['servicenow']} (#{issue}). The folder name is the gateway model name: projects\n"
                  f"# list it in project.yaml and agents use \"<connection>/{name}\". Merged to main, it is deployed in this\n"
                  "# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).\n")
         fh.write(yaml.safe_dump(model, sort_keys=False))
@@ -142,7 +167,7 @@ def render(fields, out):
                  f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n\n"
                  f"## About this model\n\n"
                  f"- Model: {name}, version {fields['model_version'].strip()} (Foundry catalog, OpenAI format)\n"
-                 f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: #{issue}\n")
+                 f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: {fields['servicenow']} (#{issue})\n")
     with open(os.path.join(out, "tests.yaml"), "w", encoding="utf-8") as fh:
         fh.write("# Smoke tests run through the gateway by an agent in a project that is allowed to use this model.\n"
                  "- input: \"Reply with the single word OK.\"\n  must_contain_any: [\"OK\"]\n")
@@ -150,11 +175,13 @@ def render(fields, out):
 
 def summary(fields):
     r = check(fields)
-    issue, requester = os.environ.get("ISSUE_NUMBER", ""), os.environ.get("REQUESTER", "")
+    issue = os.environ.get("ISSUE_NUMBER", "")
+    optional = "".join(f"| {label} | {' '.join(fields[key].split())} |\n" for label, key in OPTIONAL.items()
+                       if key in ("path", "region", "classification") and fields.get(key))
     cap = int(fields.get("capacity", "0").replace(",", "").strip() or 0)
     return f"""## Onboard model {r['model']}
 
-Requested by @{requester} in #{issue}. Merging this deploys the model in `{r['account']}` and registers it on the AI
+ServiceNow request **{fields.get('servicenow', '')}**, handed over in #{issue}. Merging this deploys the model in `{r['account']}` and registers it on the AI
 gateway (model-platform-deployment).
 
 | | |
@@ -165,12 +192,12 @@ gateway (model-platform-deployment).
 | Content safety | Microsoft.DefaultV2 |
 | Owner | @{fields.get('owner', '').strip().lstrip('@')} |
 | Requesting projects | {', '.join(projects_of(fields))} |
-
+{optional}
 **Business use case:** {' '.join(fields.get('use_case', '').split())}
 
 **Check before approving:** the subscription has this much quota for the model in the account's region, and the plan
-on this pull request shows only this model being added. The files were written from the request; to change them,
-edit the request and this pull request follows.
+on this pull request shows only this model being added. The business approval is in ServiceNow; this is the technical
+review. The files were written from the approved request: to change what was asked for, raise a new ServiceNow request.
 
 Closes #{issue}
 """

@@ -2,9 +2,9 @@
 # reusable workflow, so later stages plug in as jobs here without changing the ones before.
 #
 #   stage        workflow                      when
-#   intake       model-intake.yml              a request (issue form model-onboarding-chat.yml, label intake) is opened,
-#                                              edited or reopened: checked, its model folder written on intake/<n>-<model>,
-#                                              pull request opened (or updated)
+#   intake       model-intake.yml              ServiceNow creates a request (issue, label intake) once its approvals are
+#                                              done: checked, its model folder written on intake/<n>-<model>, pull request
+#                                              opened. Later edits of the issue start nothing
 #   deployment   model-stage-deployment.yml    that pull request is merged: follows the model-platform-deployment run
 #                                              the merge started and reports on the request
 #
@@ -15,7 +15,7 @@ name: model-pipeline
 
 on:
   issues:
-    types: [opened, edited, reopened]
+    types: [opened]
   pull_request:
     types: [closed]
     branches: [main]

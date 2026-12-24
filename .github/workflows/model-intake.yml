@@ -1,8 +1,8 @@
-# Intake stage of the model pipeline (model-pipeline.yml): an onboarding request (issue form model-onboarding-chat.yml,
-# label intake) is checked by scripts/intake.py. Complete: the model's folder is written on branch
-# intake/<issue>-<model> and a pull request opens (or follows the request when it is edited), reviewed and merged as any
-# change. Not complete: one comment on the request says what to fix, and an open pull request is closed.
-# Called by model-pipeline; by hand to re-check a request.
+# Intake stage of the model pipeline (model-pipeline.yml): an onboarding request (the issue ServiceNow creates after its
+# approvals, label intake) is checked by scripts/intake.py. Complete: the model's folder is written on branch
+# intake/<issue>-<model> and a pull request opens, reviewed and merged as any change. Not complete, or edited in GitHub
+# after ServiceNow created it: refused (label intake:refused, issue closed, one comment says why); the requester raises a
+# new ServiceNow request. Called by model-pipeline; by hand to run the intake of a request again.
 name: model-intake
 
 on:
@@ -32,7 +32,7 @@ permissions:
 
 concurrency:
   group: model-intake-${{ inputs.issue }}
-  cancel-in-progress: true   # the latest edit of the request wins
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -56,22 +56,32 @@ jobs:
           gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
           [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
           jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request (label intake)"; exit 1; }
-          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
-          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
+          # What ServiceNow approved is what it wrote: a text edited in GitHub since then isn't.
+          edited=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$ISSUE_NUMBER" \
+            -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){lastEditedAt}}}' \
+            --jq '.data.repository.issue.lastEditedAt // ""')
+          echo "edited=$edited" >> "$GITHUB_ENV"
       - name: Check the request
         id: check
         run: |
-          python scripts/intake.py check > result.json
-          model=$(jq -r .model result.json); complete=$(jq -r .complete result.json)
+          # The request's text stays out of GITHUB_ENV: requesters write it.
+          ISSUE_BODY=$(jq -r .body issue.json) python scripts/intake.py check > result.json
+          if [ -n "$edited" ]; then
+            jq '.complete = false | .errors += ["The request was edited in GitHub after ServiceNow created it."]' result.json > r.json && mv r.json result.json
+          fi
+          setup_error=$(jq -r 'if .errors == [] then .setup_error // "" else "" end' result.json)
+          [ -z "$setup_error" ] || { echo "::error::$setup_error The request is fine: fix this and run model-intake again for #$ISSUE_NUMBER."; exit 1; }
+          complete=$(jq -r .complete result.json); model=$(jq -r 'if .complete then .model else "" end' result.json)
           { echo "model=$model"; echo "complete=$complete"; } >> "$GITHUB_OUTPUT"
           { echo "model=$model"; echo "complete=$complete"; echo "account=$(jq -r .account result.json)"; } >> "$GITHUB_ENV"
-          for l in onboarding:needs-info onboarding:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
+          gh issue edit "$ISSUE_NUMBER" --remove-label onboarding:in-review 2>/dev/null || true
       - name: Open or update the pull request
         id: pr
         if: env.complete == 'true'
         run: |
           branch="intake/$ISSUE_NUMBER-$model"
           folder="gateway/foundry-accounts/$account/models/$model"
+          export ISSUE_BODY; ISSUE_BODY=$(jq -r .body issue.json)
           python scripts/intake.py render "$RUNNER_TEMP/model"
           python scripts/intake.py summary > pr.md
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
@@ -79,16 +89,15 @@ jobs:
           rm -rf "$folder"; mkdir -p "$folder"; cp -r "$RUNNER_TEMP/model"/. "$folder"/
           git add -A "$folder"
           if git diff --cached --quiet; then echo "The request changed nothing in the model's files."; else
-            git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+            git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "ServiceNow request $(jq -r .fields.servicenow result.json)."
           fi
           git push -q -u origin "$branch"
-          pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
-          if [ -z "$pr" ]; then
+          n=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$n" ]; then
             url=$(gh pr create --base main --head "$branch" --title "Onboard model $model (#$ISSUE_NUMBER)" --body-file pr.md) || {
               echo "::error::Couldn't open the pull request. Settings > Actions > General > Workflow permissions: allow GitHub Actions to create pull requests, then re-run."
               exit 1; }
           else
-            n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
             gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
           fi
           echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
@@ -100,21 +109,22 @@ jobs:
             echo
             echo "The request for \`$model\` passed the check. Pull request: $url"
             echo
-            echo "**Next:** it is reviewed there and, once merged, the model is deployed. The pull request was opened by the pipeline, so its checks start when a maintainer approves them (**Approve and run**). To change the request, edit this issue; the pull request follows."
+            echo "**Next:** it is reviewed there and, once merged, the model is deployed. The pull request was opened by the pipeline, so its checks start when a maintainer approves them (**Approve and run**). To change what was asked for, raise a new ServiceNow request; editing this issue changes nothing."
           } > comment.md
           echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
-      - name: Needs information
-        if: env.complete != 'true'
+      - name: Refuse
+        if: env.complete == 'false'
         run: |
           for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"intake/$ISSUE_NUMBER-\")) | .number"); do
-            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is fixed."
+            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER was refused."
           done
-          gh label create onboarding:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
-          gh issue edit "$ISSUE_NUMBER" --add-label onboarding:needs-info
-          { echo "<!-- model-intake -->"; echo "### Onboarding request: needs information"; echo; echo "**Next:** edit this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
+          gh label create intake:refused --force --color b60205 --description "Refused: raise a new ServiceNow request" >/dev/null
+          gh issue edit "$ISSUE_NUMBER" --add-label intake:refused
+          { echo "<!-- model-intake -->"; echo "### Onboarding request: refused"; echo; jq -r '.errors[] | "- " + .' result.json; echo; echo "**Next:** raise a new ServiceNow request with this corrected. Editing this issue changes nothing."; } > comment.md
       - name: Post the result (one comment, kept up to date)
         if: always()
         run: |
           [ -f comment.md ] || exit 0
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- model-intake -->"))][0].id // empty' | head -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md >/dev/null; else gh issue comment "$ISSUE_NUMBER" --body-file comment.md; fi
+          if [ "${complete:-}" = false ]; then gh issue close "$ISSUE_NUMBER" --reason "not planned"; fi
