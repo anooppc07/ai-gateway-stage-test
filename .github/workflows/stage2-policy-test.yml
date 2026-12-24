@@ -1,0 +1,41 @@
+# TEST REPO ONLY, never upstream. Stage 2 (embedding models): calls the changed policy fragments on the sandbox gateway,
+# under temporary names next to the live ones, and removes them again (scripts/stage2_policy_test.py).
+name: stage2-policy-test
+
+on:
+  pull_request:
+    paths: ["gateway/policy-fragments/model-*.xml", "scripts/stage2_policy_test.py", ".github/workflows/stage2-policy-test.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: stage2-policy-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    environment: model-dev
+    timeout-minutes: 30
+    env:
+      APIM_SUBSCRIPTION_ID: ${{ vars.APIM_SUBSCRIPTION_ID }}
+      APIM_RESOURCE_GROUP: ${{ vars.APIM_RESOURCE_GROUP }}
+      APIM_NAME: ${{ vars.APIM_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Test the old and the new fragments on the sandbox gateway
+        run: |
+          mkdir -p "$RUNNER_TEMP/old"
+          # Deepu's main, the commit this repository was copied from.
+          for f in model-api-route model-content-safety; do git show "beb197c:gateway/policy-fragments/$f.xml" > "$RUNNER_TEMP/old/$f.xml"; done
+          python scripts/stage2_policy_test.py "$RUNNER_TEMP/old" gateway/policy-fragments
