@@ -1,0 +1,229 @@
+"""Model onboarding request (the issue ServiceNow creates once its approvals are done) -> a platform model folder.
+
+  intake.py check            prints JSON: complete, errors, setup_error, model, account, fields (reads ISSUE_BODY)
+  intake.py render <dir>     writes model.yaml, docs.md and tests.yaml of the requested model in <dir>
+  intake.py summary          prints the pull request description for the reviewers
+
+ServiceNow writes each answer as "### <label>" followed by its value ("_No response_" when empty); a heading this stage
+doesn't use is ignored. errors are for the requester (corrected in ServiceNow); setup_error is for the platform team. The model is a
+Foundry catalog chat model (OpenAI format), deployed in the environment's hosting account: the account in
+gateway/foundry-accounts/ with environment dev (INTAKE_ENVIRONMENT) that hosts the OpenAI format. The pull request this
+request opens is reviewed as any change; merged, model-platform-deployment deploys it.
+"""
+import glob
+import json
+import os
+import re
+import sys
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ACCOUNTS = os.path.join(ROOT, "gateway", "foundry-accounts")
+ENVIRONMENT = os.environ.get("INTAKE_ENVIRONMENT", "dev")
+
+# The labels ServiceNow writes (the contract with it: change both together) -> field names. All are required.
+LABELS = {
+    "Model name": "model_name",
+    "Model version": "model_version",
+    "Requesting project(s)": "projects",
+    "Capacity requested (thousand tokens per minute)": "capacity",
+    "Model owner": "owner",
+    "Business use case": "use_case",
+    "Intended use and limitations": "intended_use",
+    "ServiceNow request": "servicenow",
+}
+OPTIONAL = {
+    # The name projects and agents use, and the deployment's name in Azure. Empty: the model name.
+    "Display name": "display_name",
+    # Shown to the reviewers when ServiceNow sends them; nothing in the model's files depends on them.
+    "Onboarding path": "path",
+    "Region": "region",
+    "Data classification": "classification",
+    # Only to refuse the model types this stage doesn't onboard.
+    "Model type": "model_type",
+    "Embedding dimensions (embedding models only)": "dimensions",
+}
+CHAT_TYPES = {"", "chat", "general-purpose"}
+SERVICENOW_RE = re.compile(r"^RITM[0-9]{7,}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,62}$")
+DISPLAY_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,38}[a-z0-9])?$")
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+OWNER_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
+MOVING_VERSIONS = {"latest", "default", "current", "newest"}
+
+
+def parse(body):
+    """The answers by field name. A label given twice is listed in "repeated": an answer that contains a heading must not
+    replace what was approved."""
+    known, repeated = {**LABELS, **OPTIONAL}, []
+    fields, current = {}, None
+    for line in (body or "").splitlines():
+        m = re.match(r"^###\s+(.*?)\s*$", line)
+        if m:
+            current = known.get(m.group(1))
+            if current in fields:
+                repeated.append(m.group(1))
+                current = None
+            if current:
+                fields[current] = ""
+            continue
+        if current:
+            fields[current] += line + "\n"
+    out = {}
+    for k, v in fields.items():
+        v = "\n".join(l for l in v.splitlines() if l.strip() != "_No response_").strip()
+        out[k] = v
+    out["repeated"] = repeated
+    return out
+
+
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def hosting_account():
+    """The environment's account that hosts the OpenAI format: (folder name, error)."""
+    found = []
+    for f in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "account.yaml"))):
+        a = load(f)
+        if a.get("environment") == ENVIRONMENT and "OpenAI" in (a.get("formats") or []):
+            found.append(os.path.basename(os.path.dirname(f)))
+    if len(found) == 1:
+        return found[0], None
+    if not found:
+        return None, f"No hosting account in gateway/foundry-accounts/ has environment {ENVIRONMENT} and the OpenAI format."
+    return None, f"More than one {ENVIRONMENT} hosting account hosts OpenAI ({', '.join(found)}): the platform team chooses."
+
+
+def projects_of(fields):
+    return [p.strip().lower() for p in re.split(r"[,\s]+", fields.get("projects", "")) if p.strip()]
+
+
+def check(fields):
+    errors = []
+    for label, key in LABELS.items():
+        if not fields.get(key):
+            errors.append(f"**{label}** is empty.")
+    for label in fields.get("repeated", []):
+        errors.append(f"**{label}** is given more than once: an answer may not contain a line starting with `### {label}`.")
+    ritm = fields.get("servicenow", "")
+    if ritm and not SERVICENOW_RE.match(ritm):
+        errors.append(f"**ServiceNow request** `{ritm}`: a request number such as RITM0010006. Requests start in ServiceNow.")
+    if fields.get("dimensions") or fields.get("model_type", "").lower() not in CHAT_TYPES:
+        errors.append("**Model type**: only chat models can be onboarded so far; embedding and other model types are not available yet.")
+    name = fields.get("model_name", "").strip().lower()
+    version = fields.get("model_version", "").strip()
+    if name and not NAME_RE.match(name):
+        errors.append(f"**Model name** `{name}`: lowercase letters, digits, dots and hyphens (at most 63 characters).")
+    if version and (version.lower() in MOVING_VERSIONS or " " in version):
+        errors.append(f"**Model version** `{version}`: give the exact version to pin (for example 2025-08-07), not an alias.")
+    display = fields.get("display_name", "").strip()
+    if display and not DISPLAY_RE.match(display):
+        errors.append(f"**Display name** `{display}`: lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit "
+                      "(at most 40 characters).")
+    gateway_name = display or name
+    # The gateway's object names have no dots (gpt-5.4 -> gpt-5-4), so gpt-5.4 and gpt-5-4 would be the same model there.
+    taken = [os.path.basename(d) for d in glob.glob(os.path.join(ACCOUNTS, "*", "models", "*"))]
+    if gateway_name and gateway_name.replace(".", "-") in [t.replace(".", "-") for t in taken]:
+        errors.append(f"`{gateway_name}` is already on the platform: ask for it in your project instead, or give this one another **Display name**.")
+    cap = fields.get("capacity", "").replace(",", "").strip()
+    if cap and not (cap.isdigit() and int(cap) > 0):
+        errors.append(f"**Capacity requested** `{cap}`: a whole number of thousand tokens per minute (100 = 100,000 TPM).")
+    owner = fields.get("owner", "").strip()
+    if owner and not OWNER_RE.match(owner):
+        errors.append(f"**Model owner** `{owner}`: a GitHub user name (for example @jane-doe).")
+    bad = [p for p in projects_of(fields) if not PROJECT_RE.match(p)]
+    if bad:
+        errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
+    account, err = hosting_account()
+    return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name,
+            "account": account, "fields": fields}
+
+
+def render(fields, out):
+    r = check(fields)
+    if not r["complete"]:
+        sys.exit("The request isn't complete: " + " ".join(r["errors"] + [r["setup_error"] or ""]))
+    name, catalog, issue = r["model"], r["catalog_model"], os.environ.get("ISSUE_NUMBER", "")
+    owner = fields["owner"].strip().lstrip("@")
+    os.makedirs(out, exist_ok=True)
+    model = {
+        "name": name,
+        "api": "openai",
+        "status": "active",
+        "owner": owner,
+        "model": {"format": "OpenAI", "name": catalog, "version": fields["model_version"].strip()},
+        "deployment": {
+            "name": name,
+            "sku": "GlobalStandard",
+            "capacity": int(fields["capacity"].replace(",", "").strip()),
+            # The version asked for, pinned: a new version is a new request (it is reviewed), not an automatic upgrade.
+            "version_upgrade": "NoAutoUpgrade",
+            "existing": False,
+        },
+        "guardrail": "Microsoft.DefaultV2",
+        "docs_file": "docs.md",
+        "tests_file": "tests.yaml",
+    }
+    with open(os.path.join(out, "model.yaml"), "w", encoding="utf-8") as fh:
+        fh.write(f"# Platform model, from onboarding request {fields['servicenow']} (#{issue}). The folder name is the gateway model name: projects\n"
+                 f"# list it in project.yaml and agents use \"<connection>/{name}\". Merged to main, it is deployed in this\n"
+                 "# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).\n")
+        fh.write(yaml.safe_dump(model, sort_keys=False))
+    projects = ", ".join(projects_of(fields))
+    with open(os.path.join(out, "docs.md"), "w", encoding="utf-8") as fh:
+        fh.write(f"# {name}\n\n{' '.join(fields['use_case'].split())}\n\n"
+                 f"## Intended use and limitations\n\n{fields['intended_use'].strip()}\n\n"
+                 f"## About this model\n\n"
+                 f"- Model: {catalog}, version {fields['model_version'].strip()} (Foundry catalog, OpenAI format)\n"
+                 f"- Owner: @{owner}\n- Requested for: {projects}\n- Onboarding request: {fields['servicenow']} (#{issue})\n")
+    with open(os.path.join(out, "tests.yaml"), "w", encoding="utf-8") as fh:
+        fh.write("# Smoke tests run through the gateway by an agent in a project that is allowed to use this model.\n"
+                 "- input: \"Reply with the single word OK.\"\n  must_contain_any: [\"OK\"]\n")
+
+
+def summary(fields):
+    r = check(fields)
+    issue = os.environ.get("ISSUE_NUMBER", "")
+    optional = "".join(f"| {label} | {' '.join(fields[key].split())} |\n" for label, key in OPTIONAL.items()
+                       if key in ("path", "region", "classification") and fields.get(key))
+    cap = int(fields.get("capacity", "0").replace(",", "").strip() or 0)
+    return f"""## Onboard model {r['model']}
+
+ServiceNow request **{fields.get('servicenow', '')}**, handed over in #{issue}. Merging this deploys the model in `{r['account']}` and registers it on the AI
+gateway (model-platform-deployment).
+
+| | |
+|---|---|
+| Display name | `{r['model']}` (the name projects and agents use, and the deployment's name) |
+| Model | `{r['catalog_model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
+| Hosting account | `{r['account']}` |
+| Deployment | GlobalStandard, {cap * 1000:,} tokens per minute, version pinned (no automatic upgrade) |
+| Content safety | Microsoft.DefaultV2 |
+| Owner | @{fields.get('owner', '').strip().lstrip('@')} |
+| Requesting projects | {', '.join(projects_of(fields))} |
+{optional}
+**Business use case:** {' '.join(fields.get('use_case', '').split())}
+
+**Check before approving:** the subscription has this much quota for the model in the account's region, and the plan
+on this pull request shows only this model being added. The business approval is in ServiceNow; this is the technical
+review. The files were written from the approved request: what was asked for (names, version, capacity, projects) is
+changed in ServiceNow, and this pull request follows once that is approved again.
+
+Closes #{issue}
+"""
+
+
+if __name__ == "__main__":
+    f = parse(os.environ.get("ISSUE_BODY", ""))
+    cmd = sys.argv[1:2]
+    if cmd == ["check"]:
+        print(json.dumps(check(f)))
+    elif cmd == ["render"] and len(sys.argv) == 3:
+        render(f, sys.argv[2])
+    elif cmd == ["summary"]:
+        print(summary(f))
+    else:
+        sys.exit(__doc__)
