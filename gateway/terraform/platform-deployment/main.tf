@@ -133,10 +133,11 @@ resource "azurerm_api_management_product_group" "guests" {
 ## Model catalog page in the Developer Portal: an API with no operations (nothing to call), whose description is the
 ## catalog. An API description has no length limit, so the catalog grows with the models.
 
-# TEST REPO ONLY: its own path, because an API path is unique in an APIM.
+# TEST REPO ONLY: its own path and title. An API path is unique in an APIM, and the sandbox APIM answers 502 to a second
+# API with a title the fork's catalog already has.
 resource "azurerm_api_management_api" "catalog" {
   name                  = local.catalog_api
-  display_name          = "Model catalog"
+  display_name          = "Model catalog (stage test)"
   description           = local.catalog
   path                  = "catalog/models-stagetest"
   protocols             = ["https"]
