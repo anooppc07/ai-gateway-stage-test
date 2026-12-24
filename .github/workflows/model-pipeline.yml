@@ -2,9 +2,10 @@
 # reusable workflow, so later stages plug in as jobs here without changing the ones before.
 #
 #   stage        workflow                      when
-#   intake       model-intake.yml              a request (issue form model-onboarding-chat.yml, label intake) is opened,
-#                                              edited or reopened: checked, its model folder written on intake/<n>-<model>,
-#                                              pull request opened (or updated)
+#   intake       model-intake.yml              ServiceNow creates a request (issue, label intake) once its approvals are
+#                                              done: checked, its model folder written on intake/<n>-<model>, pull request
+#                                              opened. ServiceNow updates it after a change is approved
+#                                              again: the pull request follows. Edits by anyone else start nothing
 #   deployment   model-stage-deployment.yml    that pull request is merged: follows the model-platform-deployment run
 #                                              the merge started and reports on the request
 #
@@ -15,7 +16,7 @@ name: model-pipeline
 
 on:
   issues:
-    types: [opened, edited, reopened]
+    types: [opened, edited]
   pull_request:
     types: [closed]
     branches: [main]
@@ -52,7 +53,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'intake') &&
-       github.event.issue.state == 'open' && github.event.issue.pull_request == null) ||
+       github.event.issue.state == 'open' && github.event.issue.pull_request == null &&
+       (github.event.action == 'opened' || github.event.sender.login == vars.SERVICENOW_LOGIN)) ||
       (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
        startsWith(github.event.pull_request.head.ref, 'intake/'))
     runs-on: ubuntu-latest

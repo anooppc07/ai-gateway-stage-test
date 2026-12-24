@@ -1,8 +1,10 @@
-# Intake stage of the model pipeline (model-pipeline.yml): an onboarding request (issue form model-onboarding-chat.yml,
-# label intake) is checked by scripts/intake.py. Complete: the model's folder is written on branch
-# intake/<issue>-<model> and a pull request opens (or follows the request when it is edited), reviewed and merged as any
-# change. Not complete: one comment on the request says what to fix, and an open pull request is closed.
-# Called by model-pipeline; by hand to re-check a request.
+# Intake stage of the model pipeline (model-pipeline.yml): an onboarding request (the issue ServiceNow creates after its
+# approvals, label intake) is checked by scripts/intake.py. Complete: the model's folder is written on branch
+# intake/<issue>-<model> and a pull request opens, reviewed and merged as any change. Not complete: one comment says what
+# to fix (label onboarding:needs-info), and an open pull request is closed.
+# A change is made and approved again in ServiceNow, which then updates the issue: the pull request follows. Only edits
+# by ServiceNow's GitHub account count (repository variable SERVICENOW_LOGIN): a text someone else edited is not used.
+# Called by model-pipeline; by hand to run the intake of a request again.
 name: model-intake
 
 on:
@@ -32,7 +34,7 @@ permissions:
 
 concurrency:
   group: model-intake-${{ inputs.issue }}
-  cancel-in-progress: true   # the latest edit of the request wins
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -48,6 +50,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE_NUMBER: ${{ inputs.issue }}
+      SERVICENOW_LOGIN: ${{ vars.SERVICENOW_LOGIN }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -56,13 +59,22 @@ jobs:
           gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
           [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
           jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request (label intake)"; exit 1; }
-          { echo "ISSUE_BODY<<__REQUEST_BODY__"; jq -r .body issue.json; echo "__REQUEST_BODY__"; } >> "$GITHUB_ENV"
-          echo "REQUESTER=$(jq -r .author.login issue.json)" >> "$GITHUB_ENV"
+          # What was approved is what ServiceNow wrote: a text last edited by anyone else isn't used.
+          editor=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$ISSUE_NUMBER" \
+            -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){lastEditedAt editor{login}}}}' \
+            --jq '.data.repository.issue | if .lastEditedAt then (.editor.login // "(unknown)") else "" end')
+          if [ -n "$editor" ] && [ "${editor,,}" != "${SERVICENOW_LOGIN,,}" ]; then
+            echo "::error::The text of #$ISSUE_NUMBER was edited in GitHub by $editor, not by ServiceNow (repository variable SERVICENOW_LOGIN): it isn't what was approved, so nothing was changed. Send the request again from ServiceNow."
+            exit 1
+          fi
       - name: Check the request
         id: check
         run: |
-          python scripts/intake.py check > result.json
-          model=$(jq -r .model result.json); complete=$(jq -r .complete result.json)
+          # The request's text stays out of GITHUB_ENV: requesters write it.
+          ISSUE_BODY=$(jq -r .body issue.json) python scripts/intake.py check > result.json
+          setup_error=$(jq -r 'if .errors == [] then .setup_error // "" else "" end' result.json)
+          [ -z "$setup_error" ] || { echo "::error::$setup_error The request is fine: fix this and run model-intake again for #$ISSUE_NUMBER."; exit 1; }
+          complete=$(jq -r .complete result.json); model=$(jq -r 'if .complete then .model else "" end' result.json)
           { echo "model=$model"; echo "complete=$complete"; } >> "$GITHUB_OUTPUT"
           { echo "model=$model"; echo "complete=$complete"; echo "account=$(jq -r .account result.json)"; } >> "$GITHUB_ENV"
           for l in onboarding:needs-info onboarding:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
@@ -72,6 +84,7 @@ jobs:
         run: |
           branch="intake/$ISSUE_NUMBER-$model"
           folder="gateway/foundry-accounts/$account/models/$model"
+          export ISSUE_BODY; ISSUE_BODY=$(jq -r .body issue.json)
           python scripts/intake.py render "$RUNNER_TEMP/model"
           python scripts/intake.py summary > pr.md
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
@@ -79,7 +92,7 @@ jobs:
           rm -rf "$folder"; mkdir -p "$folder"; cp -r "$RUNNER_TEMP/model"/. "$folder"/
           git add -A "$folder"
           if git diff --cached --quiet; then echo "The request changed nothing in the model's files."; else
-            git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "Requested by @$REQUESTER."
+            git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "ServiceNow request $(jq -r .fields.servicenow result.json)."
           fi
           git push -q -u origin "$branch"
           pr=$(gh pr list --head "$branch" --state all --json number,state --jq '[.[] | select(.state != "MERGED")][0] // empty')
@@ -91,6 +104,10 @@ jobs:
             n=$(jq -r .number <<<"$pr"); [ "$(jq -r .state <<<"$pr")" = CLOSED ] && gh pr reopen "$n"
             gh pr edit "$n" --body-file pr.md; url=$(gh pr view "$n" --json url --jq .url)
           fi
+          # The model's name was changed in the request: its earlier pull request is replaced by this one.
+          for old in $(gh pr list --state open --json number,headRefName --jq ".[] | select((.headRefName | startswith(\"intake/$ISSUE_NUMBER-\")) and .headRefName != \"$branch\") | .number"); do
+            gh pr close "$old" --comment "Closed: request #$ISSUE_NUMBER now asks for \`$model\`: $url"
+          done
           echo "pr=$(gh pr view "$url" --json number --jq .number)" >> "$GITHUB_OUTPUT"
           gh label create onboarding:in-review --force --color 1d76db --description "Pull request open. Next: it is reviewed and merged" >/dev/null
           gh issue edit "$ISSUE_NUMBER" --add-label onboarding:in-review
@@ -100,18 +117,18 @@ jobs:
             echo
             echo "The request for \`$model\` passed the check. Pull request: $url"
             echo
-            echo "**Next:** it is reviewed there and, once merged, the model is deployed. The pull request was opened by the pipeline, so its checks start when a maintainer approves them (**Approve and run**). To change the request, edit this issue; the pull request follows."
+            echo "**Next:** it is reviewed there and, once merged, the model is deployed. The pull request was opened by the pipeline, so its checks start when a maintainer approves them (**Approve and run**). To change what was asked for, change it in ServiceNow: once approved again, the pull request follows. Text edited here is not used."
           } > comment.md
           echo "Pull request: $url" >> "$GITHUB_STEP_SUMMARY"
       - name: Needs information
-        if: env.complete != 'true'
+        if: env.complete == 'false'
         run: |
           for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"intake/$ISSUE_NUMBER-\")) | .number"); do
-            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is fixed."
+            gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER no longer passes the check. It reopens when the request is corrected in ServiceNow."
           done
-          gh label create onboarding:needs-info --force --color fbca04 --description "Next: the requester edits the request" >/dev/null
+          gh label create onboarding:needs-info --force --color fbca04 --description "Next: the request is corrected in ServiceNow" >/dev/null
           gh issue edit "$ISSUE_NUMBER" --add-label onboarding:needs-info
-          { echo "<!-- model-intake -->"; echo "### Onboarding request: needs information"; echo; echo "**Next:** edit this request to fix:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
+          { echo "<!-- model-intake -->"; echo "### Onboarding request: needs information"; echo; echo "**Next:** correct this in ServiceNow and send it for approval again:"; jq -r '.errors[] | "- " + .' result.json; } > comment.md
       - name: Post the result (one comment, kept up to date)
         if: always()
         run: |
