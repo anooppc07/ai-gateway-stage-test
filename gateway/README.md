@@ -212,7 +212,7 @@ the agent and project pipelines only write thin policies that include them by na
 |---|---|
 | Change | `gateway/policy-fragments/<id>.xml` (file name = fragment ID) |
 | Workflow | `gateway-policy-deployment.yml` (unit `_policies.yml`) |
-| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id`, `ks-gateway-all` (global kill switch) and `pii-language-endpoint` (Azure AI Language for `agent-pii`, or `none`), the Content Safety backend `content-safety`, the Application Insights logger) |
+| Terraform stack | `gateway/terraform/gateway-policies` (fragments, the named values `gateway-tenant-id`, `ks-gateway-all` (global kill switch), `content-safety-endpoint` (embedding calls in `model-content-safety`) and `pii-language-endpoint` (Azure AI Language for `agent-pii`, or `none`), the Content Safety backend `content-safety`, the Application Insights logger) |
 | State file | `ai-gateway-policies-<env>.tfstate` |
 | Stages | dev on merge; uat and prd on release tags, after approval, when `PLATFORM_ENVIRONMENTS` lists them |
 
@@ -366,5 +366,6 @@ project and agent policies.
 - **Evaluations use a connected model as the AI judge** (`judge_model: <connection>/<model>`), so the agent account
   needs no model deployments. Features that need a model in the agent's own account (file search embeddings,
   memory, Foundry IQ) are outside this reference; check them before using them.
-- The model API exposes the chat completions operation (`api: openai`). Other model APIs (for example `anthropic`,
+- The model API exposes the chat completions operation (`api: openai`) and, for a project with an embedding model, the
+  embeddings operation (`api: embeddings`; [Embedding models](../docs/model-onboarding.md#embedding-models)). Other model APIs (for example `anthropic`,
   Messages) need their own operation and route in the model API.

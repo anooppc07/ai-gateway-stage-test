@@ -1,6 +1,6 @@
 # Model onboarding
 
-A team asks for a Foundry catalog chat model in ServiceNow, instead of writing the model's files by hand. Once the
+A team asks for a Foundry catalog chat or embedding model in ServiceNow, instead of writing the model's files by hand. Once the
 business approvals are done there, ServiceNow creates the request in this repository (an issue): it is the hand-off to
 the pipeline and the status record, not a form to fill in. The model pipeline checks the request, writes the model's folder and opens a pull request; it is reviewed and merged
 like any change, and `model-platform-deployment` deploys it as it deploys every change to `gateway/foundry-accounts/`.
@@ -35,6 +35,7 @@ ServiceNow reads the issue's labels to follow the request; nothing here calls Se
 | Heading | In the model's files |
 |---|---|
 | Model name | `model.name`: the model in the Foundry catalog |
+| Model type (`Chat` or `Embedding`; empty: chat) | `api`: `openai` for chat, `embeddings` for embedding |
 | Display name (optional) | folder name, `name`, `deployment.name`: the name projects and agents use. Empty: the model name |
 | Model version | `model.version`, pinned (`deployment.version_upgrade: NoAutoUpgrade`): a new version is a new request |
 | Capacity (thousand tokens per minute) | `deployment.capacity` (GlobalStandard) |
@@ -47,15 +48,31 @@ The hosting account is the account in `gateway/foundry-accounts/` with `environm
 Content safety is `Microsoft.DefaultV2`; the smoke test is the standard one ("Reply with the single word OK.").
 
 Headings: `Model name`, `Model version`, `Requesting project(s)`, `Capacity requested (thousand tokens per minute)`,
-`Model owner`, `Business use case`, `Intended use and limitations`, `ServiceNow request`. All are required. `Display name`
-is optional: lowercase letters, digits, dots and hyphens, at most 40 characters. With another display name, a model that is
+`Model owner`, `Business use case`, `Intended use and limitations`, `ServiceNow request`. All are required. `Model type`
+and `Display name` are optional. Display name: lowercase letters, digits, dots and hyphens, at most 40 characters. With another display name, a model that is
 already on the platform can be onboarded a second time; both share the subscription's quota for that model.
 
 The intake asks for a correction when it finds: no ServiceNow request number, a heading given twice, a model type other
-than chat (such as embedding), an empty field, a model name the gateway can't use, a version alias such as `latest`, a
+than chat or embedding or one that doesn't fit the model name, an empty field, a model name the gateway can't use, a version alias such as `latest`, a
 name already on the platform, a capacity that isn't a whole number, and an owner that isn't a GitHub user name.
 
 The number shows where the request comes from; the pipeline doesn't look it up in ServiceNow. The reviewer can.
+
+## Embedding models
+
+An embedding model turns text into vectors for search. A project that lists it in `models.allowed` calls it from its own
+code (an index build, a search service): `POST /models/<project>/deployments/<model>/embeddings`, with the project's
+Foundry identity as for chat. It can't be an agent's model or an evaluation judge.
+
+- Token limits, daily quota, usage metrics and kill switches are the same as for chat.
+- Content safety: all the text in `input` is checked for the harm categories. Prompt Shields doesn't apply.
+- `input` is text (a string or a list of strings). Token IDs can't be checked and get `400 TEXT_INPUT_REQUIRED`; some
+  libraries send them by default, so turn that off there.
+- One call takes at most 10,000 characters, all texts together, because that is what one Content Safety call checks. More
+  gets `400 TEXT_TOO_LONG`: set a smaller batch size.
+- A chat call to an embedding model, or an embedding call to a chat model, gets `400 OPERATION_NOT_SUPPORTED`.
+
+Vectors of different models can't be mixed: moving to another embedding model means building the index again.
 
 ## Changing a request
 

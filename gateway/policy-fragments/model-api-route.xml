@@ -8,7 +8,8 @@
          model-tpm        the project's tokens per minute for this model (int)
          model-tpd        the project's tokens per day for this model (long)
          model-backend    APIM backend of the model's hosting Foundry account
-         model-deployment deployment name in the hosting account -->
+         model-deployment deployment name in the hosting account
+         model-api        "embeddings" for an embedding model; not set for a chat model -->
 
   <!-- Global kill switch: named value ks-gateway-all. Anything other than "active" stops every agent and model API
        on this gateway at once (fails closed). Created by gateway-policy-deployment; after that only operators change it. -->
@@ -36,6 +37,17 @@
         <set-status code="404" reason="Not Found" />
         <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
         <set-body>@("{\"error\":{\"code\":\"MODEL_NOT_ALLOWED\",\"message\":\"Project " + context.Variables.GetValueOrDefault&lt;string&gt;("project", "") + " may not use model " + context.Variables.GetValueOrDefault&lt;string&gt;("model", "") + ".\"}}")</set-body>
+      </return-response>
+    </when>
+  </choose>
+
+  <!-- An embedding model takes /embeddings only, a chat model /chat/completions only. -->
+  <choose>
+    <when condition="@((context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;embeddings&quot;) != context.Request.Url.Path.TrimEnd('/').EndsWith(&quot;/embeddings&quot;, StringComparison.OrdinalIgnoreCase))">
+      <return-response>
+        <set-status code="400" reason="Bad Request" />
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-body>@("{\"error\":{\"code\":\"OPERATION_NOT_SUPPORTED\",\"message\":\"Model " + context.Variables.GetValueOrDefault&lt;string&gt;("model", "") + (context.Variables.GetValueOrDefault&lt;string&gt;("model-api", "") == "embeddings" ? " is an embedding model: call /embeddings." : " is a chat model: call /chat/completions.") + "\"}}")</set-body>
       </return-response>
     </when>
   </choose>
@@ -70,7 +82,7 @@
 
   <!-- The model's deployment in its hosting Foundry account. -->
   <set-backend-service backend-id="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-backend&quot;))" />
-  <rewrite-uri template="@(&quot;/deployments/&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-deployment&quot;) + &quot;/chat/completions&quot;)" copy-unmatched-params="true" />
+  <rewrite-uri template="@(&quot;/deployments/&quot; + context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-deployment&quot;) + (context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;embeddings&quot; ? &quot;/embeddings&quot; : &quot;/chat/completions&quot;))" copy-unmatched-params="true" />
 
   <!-- Replace the project's token with APIM's own identity for the hosting account: named value
        apim-identity-client-id is "systemAssigned" (APIM's system-assigned identity) or a user-assigned identity's client ID. -->
