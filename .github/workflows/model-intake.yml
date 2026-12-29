@@ -3,7 +3,8 @@
 # intake/<issue>-<model> and a pull request opens, reviewed and merged as any change. Not complete: one comment says what
 # to fix (label onboarding:needs-info), and an open pull request is closed.
 # A change is made and approved again in ServiceNow, which then updates the issue: the pull request follows. Only edits
-# by ServiceNow's GitHub account count (repository variable SERVICENOW_LOGIN): a text someone else edited is not used.
+# by ServiceNow's GitHub account count (repository variable SERVICENOW_LOGIN): an issue someone else created or edited is
+# not used, so nothing starts without the approvals in ServiceNow.
 # Called by model-pipeline; by hand to run the intake of a request again.
 name: model-intake
 
@@ -59,7 +60,10 @@ jobs:
           gh issue view "$ISSUE_NUMBER" --json body,author,state,labels > issue.json
           [ "$(jq -r .state issue.json)" = OPEN ] || { echo "::error::#$ISSUE_NUMBER isn't open"; exit 1; }
           jq -e '[.labels[].name] | index("intake")' issue.json >/dev/null || { echo "::error::#$ISSUE_NUMBER isn't an onboarding request (label intake)"; exit 1; }
-          # What was approved is what ServiceNow wrote: a text last edited by anyone else isn't used.
+          # What was approved is what ServiceNow wrote: an issue created or last edited by anyone else isn't used.
+          [ -n "$SERVICENOW_LOGIN" ] || { echo "::error::The repository variable SERVICENOW_LOGIN (ServiceNow's GitHub account) isn't set: no request is accepted."; exit 1; }
+          author=$(jq -r '.author.login // "(unknown)"' issue.json)
+          [ "${author,,}" = "${SERVICENOW_LOGIN,,}" ] || { echo "::error::#$ISSUE_NUMBER was created by $author, not by ServiceNow (repository variable SERVICENOW_LOGIN): requests start in ServiceNow, so nothing was changed."; exit 1; }
           editor=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$ISSUE_NUMBER" \
             -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){lastEditedAt editor{login}}}}' \
             --jq '.data.repository.issue | if .lastEditedAt then (.editor.login // "(unknown)") else "" end')
@@ -67,6 +71,8 @@ jobs:
             echo "::error::The text of #$ISSUE_NUMBER was edited in GitHub by $editor, not by ServiceNow (repository variable SERVICENOW_LOGIN): it isn't what was approved, so nothing was changed. Send the request again from ServiceNow."
             exit 1
           fi
+          merged=$(gh pr list --state merged --limit 1000 --json number,headRefName --jq "[.[] | select(.headRefName | startswith(\"intake/$ISSUE_NUMBER-\"))][0].number // empty")
+          [ -z "$merged" ] || { echo "::error::The pull request of #$ISSUE_NUMBER is already merged (#$merged): a change is a new request in ServiceNow."; exit 1; }
       - name: Check the request
         id: check
         run: |
