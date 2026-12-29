@@ -1,0 +1,20 @@
+# Platform model, from onboarding request #7. The folder name is the gateway model name: projects
+# list it in project.yaml and agents use "<connection>/text-embedding-ada-002". Merged to main, it is deployed in this
+# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).
+name: text-embedding-ada-002
+api: openai
+status: active
+owner: anooppc07
+model:
+  format: OpenAI
+  name: text-embedding-ada-002
+  version: '2'
+deployment:
+  name: text-embedding-ada-002
+  sku: GlobalStandard
+  capacity: 10
+  version_upgrade: NoAutoUpgrade
+  existing: false
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml
