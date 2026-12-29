@@ -27,6 +27,7 @@ on:
 permissions:
   contents: read
   issues: write
+  pull-requests: read    # the request's merged pull request
   actions: read          # follow the deployment run
 
 defaults:
@@ -39,10 +40,26 @@ jobs:
     timeout-minutes: 120
     outputs:
       run_url: ${{ steps.follow.outputs.run_url }}
+      belongs: ${{ steps.belongs.outputs.belongs }}
     env:
       GH_TOKEN: ${{ github.token }}
       COMMIT: ${{ inputs.commit }}
+      REQUEST: ${{ inputs.request }}
     steps:
+      - name: The commit contains the request's merged pull request
+        id: belongs
+        if: inputs.request != ''
+        run: |
+          # ServiceNow acts on the result, so it is reported only for a commit that has this request's model in it: the
+          # merge of its pull request, or a later commit on main (a correction).
+          merged=$(gh pr list -R "$GITHUB_REPOSITORY" --state merged --base main --limit 1000 --json headRefName,mergeCommit \
+            --jq "[.[] | select(.headRefName | startswith(\"intake/$REQUEST-\"))][0].mergeCommit.oid // empty")
+          [ -n "$merged" ] || { echo "::error::Request #$REQUEST has no merged pull request: nothing is reported on it."; exit 1; }
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$merged...$COMMIT" --jq .status)
+          case "$status" in
+            identical|ahead) echo "belongs=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::$COMMIT doesn't contain the pull request of request #$REQUEST ($merged): nothing is reported on it."; exit 1 ;;
+          esac
       - name: Follow the deployment of the merged commit
         id: follow
         run: |
@@ -67,7 +84,7 @@ jobs:
 
   report:
     needs: follow
-    if: always() && inputs.request != ''
+    if: always() && inputs.request != '' && needs.follow.outputs.belongs == 'true'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -88,3 +105,5 @@ jobs:
             msg="**Deployment failed** ($RESULT). ${RUN_URL:+[Deployment run]($RUN_URL) · }[Pipeline run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The platform team looks into it."
           fi
           gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body "$msg"
+          # The request stays open until its model is deployed.
+          if [ "$RESULT" = success ]; then gh issue close "$REQUEST" -R "$GITHUB_REPOSITORY"; fi

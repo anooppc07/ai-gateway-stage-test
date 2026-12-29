@@ -36,7 +36,7 @@ LABELS = {
 OPTIONAL = {
     # The name projects and agents use, and the deployment's name in Azure. Empty: the model name.
     "Display name": "display_name",
-    # Shown to the reviewers when ServiceNow sends them; nothing in the model's files depends on them.
+    # Shown to the reviewers when ServiceNow sends them; the region must be the hosting account's.
     "Onboarding path": "path",
     "Region": "region",
     "Data classification": "classification",
@@ -97,6 +97,15 @@ def hosting_account():
     return None, f"More than one {ENVIRONMENT} hosting account hosts OpenAI ({', '.join(found)}): the platform team chooses."
 
 
+def account_region(account):
+    return str(load(os.path.join(ACCOUNTS, account, "account.yaml")).get("region") or "")
+
+
+def region_key(region):
+    """"East US 2" and "eastus2" are the same region."""
+    return re.sub(r"[^a-z0-9]", "", region.lower())
+
+
 def projects_of(fields):
     return [p.strip().lower() for p in re.split(r"[,\s]+", fields.get("projects", "")) if p.strip()]
 
@@ -142,6 +151,10 @@ def check(fields):
     if bad:
         errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
     account, err = hosting_account()
+    # The model is deployed in the hosting account's region: a request approved for another region doesn't go there.
+    region = fields.get("region", "")
+    if region and account and region_key(region) != region_key(account_region(account)):
+        errors.append(f"**Region** `{' '.join(region.split())}`: models are hosted in `{account_region(account)}` only so far.")
     return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name, "api": api,
             "account": account, "fields": fields}
 
@@ -195,8 +208,9 @@ def render(fields, out):
 def summary(fields):
     r = check(fields)
     issue = os.environ.get("ISSUE_NUMBER", "")
-    optional = "".join(f"| {label} | {' '.join(fields[key].split())} |\n" for label, key in OPTIONAL.items()
-                       if key in ("path", "region", "classification") and fields.get(key))
+    # What ServiceNow didn't send is said, so the reviewers don't take it as approved.
+    optional = "".join(f"| {label} | {' '.join(fields.get(key, '').split()) or '**not stated in the request**'} |\n"
+                       for label, key in OPTIONAL.items() if key in ("path", "region", "classification"))
     cap = int(fields.get("capacity", "0").replace(",", "").strip() or 0)
     return f"""## Onboard model {r['model']}
 
@@ -208,8 +222,9 @@ gateway (model-platform-deployment).
 | Display name | `{r['model']}` (the name projects and agents use, and the deployment's name) |
 | Model | `{r['catalog_model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
 | Model type | {'Embedding' if r['api'] == 'embeddings' else 'Chat'} |
-| Hosting account | `{r['account']}` |
+| Hosting account | `{r['account']}`, region `{account_region(r['account'])}` |
 | Deployment | GlobalStandard, {cap * 1000:,} tokens per minute, version pinned (no automatic upgrade) |
+| Data processing | Global Standard: prompts and responses may be processed in any Azure region that hosts the model; data at rest stays in the account's geography |
 | Content safety | Microsoft.DefaultV2 |
 | Owner | @{fields.get('owner', '').strip().lstrip('@')} |
 | Requesting projects | {', '.join(projects_of(fields))} |
@@ -221,7 +236,7 @@ on this pull request shows only this model being added. The business approval is
 review. The files were written from the approved request: what was asked for (names, version, capacity, projects) is
 changed in ServiceNow, and this pull request follows once that is approved again.
 
-Closes #{issue}
+Onboarding request: #{issue} (it closes once the model is deployed)
 """
 
 
