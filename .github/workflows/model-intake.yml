@@ -79,7 +79,15 @@ jobs:
           # The request's text stays out of GITHUB_ENV: requesters write it.
           ISSUE_BODY=$(jq -r .body issue.json) python scripts/intake.py check > result.json
           setup_error=$(jq -r 'if .errors == [] then .setup_error // "" else "" end' result.json)
-          [ -z "$setup_error" ] || { echo "::error::$setup_error The request is fine: fix this and run model-intake again for #$ISSUE_NUMBER."; exit 1; }
+          if [ -n "$setup_error" ]; then
+            { echo "<!-- model-intake -->"; echo "### Onboarding request: waiting for the platform team"; echo; echo "$setup_error"; echo; echo "The request itself is fine and stays open. **Next:** once this is done, the platform team runs model-intake again for #$ISSUE_NUMBER."; } > comment.md
+            # A pull request from before the change isn't what is asked for any more.
+            for n in $(gh pr list --state open --json number,headRefName --jq ".[] | select(.headRefName | startswith(\"intake/$ISSUE_NUMBER-\")) | .number"); do
+              gh pr close "$n" --comment "Closed: request #$ISSUE_NUMBER was changed and waits for the platform team. It reopens when model-intake runs again."
+            done
+            for l in onboarding:needs-info onboarding:in-review; do gh issue edit "$ISSUE_NUMBER" --remove-label "$l" 2>/dev/null || true; done
+            echo "::error::$setup_error The request is fine: fix this and run model-intake again for #$ISSUE_NUMBER."; exit 1
+          fi
           complete=$(jq -r .complete result.json); model=$(jq -r 'if .complete then .model else "" end' result.json)
           { echo "model=$model"; echo "complete=$complete"; } >> "$GITHUB_OUTPUT"
           { echo "model=$model"; echo "complete=$complete"; echo "account=$(jq -r .account result.json)"; } >> "$GITHUB_ENV"
@@ -95,8 +103,9 @@ jobs:
           python scripts/intake.py summary > pr.md
           git config user.name "model-intake"; git config user.email "model-intake@users.noreply.github.com"
           if git fetch -q origin "$branch" 2>/dev/null; then git checkout -q -B "$branch" FETCH_HEAD; else git checkout -q -b "$branch"; fi
-          rm -rf "$folder"; mkdir -p "$folder"; cp -r "$RUNNER_TEMP/model"/. "$folder"/
-          git add -A "$folder"
+          # In every account: with another region, the model moves to the account there (it isn't on main yet, so no other is touched).
+          rm -rf gateway/foundry-accounts/*/models/"$model"; mkdir -p "$folder"; cp -r "$RUNNER_TEMP/model"/. "$folder"/
+          git add -A gateway/foundry-accounts
           if git diff --cached --quiet; then echo "The request changed nothing in the model's files."; else
             git commit -q -m "Onboard model $model (request #$ISSUE_NUMBER)" -m "ServiceNow request $(jq -r .fields.servicenow result.json)."
           fi

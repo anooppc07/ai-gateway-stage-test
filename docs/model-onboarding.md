@@ -42,9 +42,12 @@ ServiceNow reads the issue's labels to follow the request; nothing here calls Se
 | Model owner | `owner` |
 | Business use case, intended use and limitations | `docs.md` (the catalog summary is its first paragraph) |
 | ServiceNow request (`RITM...`) | `model.yaml` (comment), `docs.md`, the commit and the pull request |
-| Onboarding path, Region, Data classification (optional) | the pull request only |
+| Region (optional with one hosting region) | the hosting account: the model's folder is written there |
+| Onboarding path, Data classification (optional) | the pull request only |
 
-The hosting account is the account in `gateway/foundry-accounts/` with `environment: dev` that hosts the OpenAI format.
+The hosting account is the account in `gateway/foundry-accounts/` with `environment: dev` that hosts the OpenAI format, in
+the requested region. A region without an account waits: a comment on the request says so, the platform team adds the account
+(`gateway/README.md`) and runs `model-intake` again. The pipeline never uses another region instead.
 The deployment is Global Standard: prompts may be processed in any Azure region that hosts the model, and the pull request
 says so. Content safety is `Microsoft.DefaultV2`; the smoke test is the standard one ("Reply with the single word OK.").
 
@@ -55,8 +58,8 @@ already on the platform can be onboarded a second time; both share the subscript
 
 The intake asks for a correction when it finds: no ServiceNow request number, a heading given twice, a model type other
 than chat or embedding or one that doesn't fit the model name, an empty field, a model name the gateway can't use, a version alias such as `latest`, a
-name already on the platform, a capacity that isn't a whole number, an owner that isn't a GitHub user name, and a region
-other than the hosting account's (when ServiceNow sends one).
+name already on the platform, a capacity that isn't a whole number, an owner that isn't a GitHub user name, and no region
+when the hosting accounts are in more than one.
 
 The number shows where the request comes from; the pipeline doesn't look it up in ServiceNow. The reviewer can.
 

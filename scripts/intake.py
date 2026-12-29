@@ -6,7 +6,7 @@
 
 ServiceNow writes each answer as "### <label>" followed by its value ("_No response_" when empty); a heading this stage
 doesn't use is ignored. errors are for the requester (corrected in ServiceNow); setup_error is for the platform team. The model is a
-Foundry catalog chat or embedding model (OpenAI format), deployed in the environment's hosting account: the account in
+Foundry catalog chat or embedding model (OpenAI format), deployed in the hosting account of the requested region: an account in
 gateway/foundry-accounts/ with environment dev (INTAKE_ENVIRONMENT) that hosts the OpenAI format. The pull request this
 request opens is reviewed as any change; merged, model-platform-deployment deploys it.
 """
@@ -36,7 +36,7 @@ LABELS = {
 OPTIONAL = {
     # The name projects and agents use, and the deployment's name in Azure. Empty: the model name.
     "Display name": "display_name",
-    # Shown to the reviewers when ServiceNow sends them; the region must be the hosting account's.
+    # Shown to the reviewers when ServiceNow sends them; the region decides the hosting account.
     "Onboarding path": "path",
     "Region": "region",
     "Data classification": "classification",
@@ -83,27 +83,39 @@ def load(path):
         return yaml.safe_load(fh) or {}
 
 
-def hosting_account():
-    """The environment's account that hosts the OpenAI format: (folder name, error)."""
-    found = []
+def region_key(region):
+    """"East US 2" and "eastus2" are the same region."""
+    return re.sub(r"[^a-z0-9]", "", str(region or "").lower())
+
+
+def hosting_accounts():
+    """The environment's accounts that host the OpenAI format: folder name -> region."""
+    found = {}
     for f in sorted(glob.glob(os.path.join(ACCOUNTS, "*", "account.yaml"))):
         a = load(f)
         if a.get("environment") == ENVIRONMENT and "OpenAI" in (a.get("formats") or []):
-            found.append(os.path.basename(os.path.dirname(f)))
-    if len(found) == 1:
-        return found[0], None
+            found[os.path.basename(os.path.dirname(f))] = str(a.get("region") or "")
+    return found
+
+
+def hosting_account(region):
+    """The account the model is deployed in: (folder name, error for the requester, error for the platform team). An
+    account is in one region, so a request approved for a region goes to the account there and to no other."""
+    found = hosting_accounts()
     if not found:
-        return None, f"No hosting account in gateway/foundry-accounts/ has environment {ENVIRONMENT} and the OpenAI format."
-    return None, f"More than one {ENVIRONMENT} hosting account hosts OpenAI ({', '.join(found)}): the platform team chooses."
-
-
-def account_region(account):
-    return str(load(os.path.join(ACCOUNTS, account, "account.yaml")).get("region") or "")
-
-
-def region_key(region):
-    """"East US 2" and "eastus2" are the same region."""
-    return re.sub(r"[^a-z0-9]", "", region.lower())
+        return None, None, f"No hosting account in gateway/foundry-accounts/ has environment {ENVIRONMENT} and the OpenAI format."
+    if region:
+        there = [n for n, r in found.items() if region_key(r) == region_key(region)]
+        if not there:
+            return None, None, (f"There is no {ENVIRONMENT} hosting account in `{' '.join(region.split())}` yet (there is in: "
+                                f"{', '.join(sorted(set(found.values())))}). The platform team adds one first, see gateway/README.md.")
+    else:
+        there = list(found)
+        if len(set(map(region_key, found.values()))) > 1:
+            return None, f"**Region** is empty: models are hosted in {', '.join(sorted(set(found.values())))}.", None
+    if len(there) > 1:
+        return None, None, f"More than one {ENVIRONMENT} hosting account fits ({', '.join(there)}): the platform team chooses."
+    return there[0], None, None
 
 
 def projects_of(fields):
@@ -150,11 +162,9 @@ def check(fields):
     bad = [p for p in projects_of(fields) if not PROJECT_RE.match(p)]
     if bad:
         errors.append(f"**Requesting project(s)**: {', '.join(bad)}: lowercase letters, digits and hyphens, separated by commas.")
-    account, err = hosting_account()
-    # The model is deployed in the hosting account's region: a request approved for another region doesn't go there.
-    region = fields.get("region", "")
-    if region and account and region_key(region) != region_key(account_region(account)):
-        errors.append(f"**Region** `{' '.join(region.split())}`: models are hosted in `{account_region(account)}` only so far.")
+    account, region_error, err = hosting_account(fields.get("region", ""))
+    if region_error:
+        errors.append(region_error)
     return {"complete": not errors and not err, "errors": errors, "setup_error": err, "model": gateway_name, "catalog_model": name, "api": api,
             "account": account, "fields": fields}
 
@@ -222,7 +232,7 @@ gateway (model-platform-deployment).
 | Display name | `{r['model']}` (the name projects and agents use, and the deployment's name) |
 | Model | `{r['catalog_model']}`, version `{fields.get('model_version', '').strip()}` (Foundry catalog, OpenAI format) |
 | Model type | {'Embedding' if r['api'] == 'embeddings' else 'Chat'} |
-| Hosting account | `{r['account']}`, region `{account_region(r['account'])}` |
+| Hosting account | `{r['account']}`, region `{hosting_accounts()[r['account']]}` |
 | Deployment | GlobalStandard, {cap * 1000:,} tokens per minute, version pinned (no automatic upgrade) |
 | Data processing | Global Standard: prompts and responses may be processed in any Azure region that hosts the model; data at rest stays in the account's geography |
 | Content safety | Microsoft.DefaultV2 |
