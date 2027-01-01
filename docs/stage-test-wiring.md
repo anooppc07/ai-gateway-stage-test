@@ -1,7 +1,7 @@
 # Stage-test repo: what differs from DeepuMM/ai-gateway main
 
 This repository mirrors DeepuMM/ai-gateway `main` plus the model-onboarding stage under test. To deploy to a sandbox that
-another repo (anooppc07/ai-gateway) already uses, it differs in **six places, for testing only. None of this goes upstream.**
+another repo (anooppc07/ai-gateway) already uses, it differs in **seven places, for testing only. None of this goes upstream.**
 
 | Change | Why |
 |---|---|
@@ -11,6 +11,7 @@ another repo (anooppc07/ai-gateway) already uses, it differs in **six places, fo
 | `plan.tftest.hcl`: environment `unused-in-stage-test` | The test checks the models in the platform team's account folder, which isn't `dev` here. |
 | `model_smoke.py` tests only this repository's models | The sandbox gateway also has the fork's connected and retired models, which this version of the test reports as failed. |
 | `stage2-policy-test.yml`, `scripts/stage2_policy_test.py` | Calls the changed gateway policies in the sandbox under temporary names, so the fork's live policies stay as they are. |
+| `CLAUDE.md`, `.claude/`, `docs/ARCHITECTURE.md` | Claude Code set-up for this repository. |
 
 A model onboarded here must not have the name of a model of the fork: the gateway's registry entry and kill switch are
 named after the model, so the two repositories would manage the same objects.
