@@ -77,6 +77,14 @@ run "deploys_shared_policy_fragments" {
     error_message = "Answer checks are opt-in per project or model (cs-check-answers), off by default."
   }
   assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["model-content-safety"].value, "TEXT_INPUT_REQUIRED") && strcontains(azurerm_api_management_policy_fragment.shared["model-api-route"].value, "OPERATION_NOT_SUPPORTED")
+    error_message = "Embedding calls: text input only (it is safety checked), and only on the embeddings operation."
+  }
+  assert {
+    condition     = strcontains(azurerm_api_management_policy_fragment.shared["model-content-safety"].value, "{{content-safety-endpoint}}/contentsafety/text:analyze") && azurerm_api_management_named_value.content_safety_endpoint.value == "https://cs-sbx-bbf0o.cognitiveservices.azure.com"
+    error_message = "Embedding text is checked by a direct Content Safety call: llm-content-safety doesn't check /embeddings."
+  }
+  assert {
     condition     = strcontains(azurerm_api_management_policy_fragment.shared["model-content-safety"].value, "cs-violence&quot;, 4)")
     error_message = "model-content-safety should read each project's setting and default to 4."
   }

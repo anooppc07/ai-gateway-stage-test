@@ -49,6 +49,18 @@ resource "azurerm_api_management_named_value" "pii_language_endpoint" {
   tags                = ["policy-fragments"]
 }
 
+# Content Safety endpoint for embedding calls in the model-content-safety fragment, without a trailing slash (chat calls
+# use the backend content-safety below).
+resource "azurerm_api_management_named_value" "content_safety_endpoint" {
+  name                = "content-safety-endpoint"
+  display_name        = "content-safety-endpoint"
+  api_management_name = data.azurerm_api_management.this.name
+  resource_group_name = data.azurerm_api_management.this.resource_group_name
+  value               = trimsuffix(data.azurerm_cognitive_account.content_safety.endpoint, "/")
+  secret              = false
+  tags                = ["policy-fragments"]
+}
+
 # Global kill switch, checked by agent-guardrails and model-api-route: anything other than "active" stops every
 # agent and model API on this gateway. Created "active"; after that the value belongs to operations (APIM > Named
 # values), so an apply never re-activates a suspended gateway.
@@ -115,7 +127,7 @@ resource "azurerm_api_management_policy_fragment" "shared" {
 
   # Fragments reference named values ({{...}}): APIM refuses to save one whose named value doesn't exist yet.
   # Fragments also reference backends (llm-content-safety backend-id): APIM refuses a fragment whose backend is missing.
-  depends_on = [azurerm_api_management_named_value.tenant_id, azurerm_api_management_named_value.agents_app_id, azurerm_api_management_named_value.kill_switch_all, azurerm_api_management_named_value.apim_identity, azurerm_api_management_named_value.pii_language_endpoint, azapi_resource.content_safety_backend]
+  depends_on = [azurerm_api_management_named_value.tenant_id, azurerm_api_management_named_value.agents_app_id, azurerm_api_management_named_value.kill_switch_all, azurerm_api_management_named_value.apim_identity, azurerm_api_management_named_value.pii_language_endpoint, azurerm_api_management_named_value.content_safety_endpoint, azapi_resource.content_safety_backend]
 }
 
 # The all-APIs (global) policy: the forward every API's <base /> reaches, streaming for APIs that ask for it
