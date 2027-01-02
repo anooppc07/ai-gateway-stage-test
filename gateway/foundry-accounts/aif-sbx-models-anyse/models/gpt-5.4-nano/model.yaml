@@ -1,0 +1,18 @@
+# TEST REPO ONLY. The chat model that the embedding test compares against.
+name: gpt-5.4-nano
+api: openai
+status: active
+owner: anooppc07
+model:
+  format: OpenAI
+  name: gpt-5.4-nano
+  version: '2026-03-17'
+deployment:
+  name: gpt-5.4-nano
+  sku: GlobalStandard
+  capacity: 30
+  version_upgrade: NoAutoUpgrade
+  existing: false
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml
