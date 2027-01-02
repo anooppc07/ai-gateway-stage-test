@@ -1,0 +1,20 @@
+# Platform model, from onboarding request RITM9999002 (#41). The folder name is the gateway model name: projects
+# list it in project.yaml and call it on their model API (/deployments/text-embedding-3-small/embeddings). Merged to main, it is deployed in this
+# folder's Foundry account and registered on the AI gateway (backend, kill switch, registry entry).
+name: text-embedding-3-small
+api: embeddings
+status: active
+owner: anooppc07
+model:
+  format: OpenAI
+  name: text-embedding-3-small
+  version: '1'
+deployment:
+  name: text-embedding-3-small
+  sku: GlobalStandard
+  capacity: 50
+  version_upgrade: NoAutoUpgrade
+  existing: false
+guardrail: Microsoft.DefaultV2
+docs_file: docs.md
+tests_file: tests.yaml
