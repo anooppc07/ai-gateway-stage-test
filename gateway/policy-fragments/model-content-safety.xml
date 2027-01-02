@@ -20,10 +20,78 @@
        is replaced by 403; a streamed answer (Foundry streams its model calls) is checked in 1,000-character windows
        and forwarding stops at the first flagged window (no 403 then: the agent gets a cut-off answer). Each checked
        answer costs one Content Safety call per 1,000 characters and adds latency.
+       EMBEDDING models (model-api "embeddings", set by the project's routing table): llm-content-safety doesn't check
+       calls to /embeddings (tested: nothing is blocked, at any threshold), so this fragment calls Content Safety itself
+       (named value content-safety-endpoint, APIM managed identity), with the same thresholds. All the text in "input"
+       is checked, for the harm categories only: the model returns numbers, so there is no instruction to follow and no
+       answer to read. Text that can't be checked is refused: token IDs, and more than 10,000 characters (the limit of
+       one Content Safety call). No answer from Content Safety: 503.
        A blocked prompt gets 403 and never reaches the model, so it uses no tokens. Runs after the kill switches and the
        allowed-model check, so suspended or refused calls cost no Content Safety call. The model deployment's own
        guardrail (model.yaml guardrail) still applies too, including to the model's answers. -->
   <set-variable name="cs-original-body" value="@(context.Request.Body.As&lt;string&gt;(true))" />
+  <choose>
+    <when condition="@(context.Variables.GetValueOrDefault&lt;string&gt;(&quot;model-api&quot;, &quot;&quot;) == &quot;embeddings&quot;)">
+      <!-- The text to check: "" when input isn't text (missing, empty or token IDs). -->
+      <set-variable name="cs-text" value="@{
+        var input = JObject.Parse((string)context.Variables[&quot;cs-original-body&quot;])[&quot;input&quot;];
+        if (input == null) { return &quot;&quot;; }
+        if (input.Type == JTokenType.String) { return (string)input; }
+        if (input.Type != JTokenType.Array || input.Any(t =&gt; t.Type != JTokenType.String)) { return &quot;&quot;; }
+        return string.Join(&quot;\n&quot;, input.Select(t =&gt; (string)t));
+      }" />
+      <choose>
+        <when condition="@(string.IsNullOrWhiteSpace((string)context.Variables[&quot;cs-text&quot;]))">
+          <return-response>
+            <set-status code="400" reason="Bad Request" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"TEXT_INPUT_REQUIRED","message":"Send input as text: a string or a list of strings. Token IDs can't be safety checked."}}</set-body>
+          </return-response>
+        </when>
+        <when condition="@(((string)context.Variables[&quot;cs-text&quot;]).Length &gt; 10000)">
+          <return-response>
+            <set-status code="400" reason="Bad Request" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"TEXT_TOO_LONG","message":"Send at most 10,000 characters per call, all texts together: longer text can't be safety checked. Use smaller batches."}}</set-body>
+          </return-response>
+        </when>
+      </choose>
+      <send-request mode="new" response-variable-name="cs-response" timeout="10" ignore-error="true">
+        <set-url>{{content-safety-endpoint}}/contentsafety/text:analyze?api-version=2024-09-01</set-url>
+        <set-method>POST</set-method>
+        <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+        <set-body>@(new JObject(new JProperty("text", (string)context.Variables["cs-text"]), new JProperty("outputType", "EightSeverityLevels")).ToString())</set-body>
+        <authentication-managed-identity resource="https://cognitiveservices.azure.com" client-id="{{apim-identity-client-id}}" />
+      </send-request>
+      <!-- No answer from Content Safety: refused, as for chat (fails closed). -->
+      <set-variable name="cs-result" value="@{
+        var response = context.Variables.GetValueOrDefault&lt;IResponse&gt;(&quot;cs-response&quot;);
+        if (response == null || response.StatusCode != 200) { return &quot;unavailable&quot;; }
+        var found = response.Body.As&lt;JObject&gt;()[&quot;categoriesAnalysis&quot;] as JArray;
+        if (found == null || found.Count &lt; 4) { return &quot;unavailable&quot;; }
+        var limits = new Dictionary&lt;string, int&gt; {
+          { &quot;Hate&quot;, context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-hate&quot;, 4) }, { &quot;Sexual&quot;, context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-sexual&quot;, 4) },
+          { &quot;SelfHarm&quot;, context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-self-harm&quot;, 4) }, { &quot;Violence&quot;, context.Variables.GetValueOrDefault&lt;int&gt;(&quot;cs-violence&quot;, 4) } };
+        return found.Any(c =&gt; (int)c[&quot;severity&quot;] &gt;= limits[(string)c[&quot;category&quot;]]) ? &quot;blocked&quot; : &quot;ok&quot;;
+      }" />
+      <choose>
+        <when condition="@((string)context.Variables[&quot;cs-result&quot;] == &quot;blocked&quot;)">
+          <return-response>
+            <set-status code="403" reason="Forbidden" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"CONTENT_BLOCKED","message":"Request failed content safety check."}}</set-body>
+          </return-response>
+        </when>
+        <when condition="@((string)context.Variables[&quot;cs-result&quot;] != &quot;ok&quot;)">
+          <return-response>
+            <set-status code="503" reason="Service Unavailable" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>{"error":{"code":"CONTENT_SAFETY_UNAVAILABLE","message":"The content safety check didn't answer. Try again."}}</set-body>
+          </return-response>
+        </when>
+      </choose>
+    </when>
+    <otherwise>
   <set-body>@{
     var request = JObject.Parse((string)context.Variables["cs-original-body"]);
     var messages = request["messages"] as JArray ?? new JArray();
@@ -42,4 +110,6 @@
   </llm-content-safety>
   <!-- The model gets the full request (instructions, history, tools), not the cut-down copy that was checked. -->
   <set-body>@((string)context.Variables["cs-original-body"])</set-body>
+    </otherwise>
+  </choose>
 </fragment>

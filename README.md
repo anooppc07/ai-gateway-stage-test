@@ -424,6 +424,9 @@ through the project's model API (`models/<project>`). It is a second layer: the 
 | Harm categories **Hate**, **Sexual**, **SelfHarm**, **Violence** | threshold **4** each, on a severity scale from 0 (safe) to 7 | the prompt's severity in a category is at or above its threshold |
 | **Prompt Shields** | on | the prompt is a jailbreak or prompt-injection attempt ("ignore your instructions…") |
 
+For an embedding model all the text in `input` is checked, for the harm categories only (no Prompt Shields), at most
+10,000 characters per call.
+
 A blocked prompt never reaches the model and uses no tokens. The model API returns **`403`** ("Request failed content
 safety check"); an agent's caller gets the failure through Foundry. The check runs after the kill switches and the
 allowed-model check, so suspended or refused calls cost no Content Safety call.
